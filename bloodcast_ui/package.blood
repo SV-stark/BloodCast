@@ -1,0 +1,36 @@
+Package {
+    name: "bloodcast_ui"
+    version: "0.1.0"
+    entry: "bloodcast_ui.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "bc_mf_play_url",
+            "bc_mf_pause",
+            "bc_mf_resume",
+            "bc_mf_seek",
+            "bc_mf_set_speed",
+            "bc_mf_position",
+            "bc_mf_duration",
+            "bc_mf_close",
+            "bc_init_cwd",
+            "bc_apply_window_icon",
+            "ShellExecuteA",
+        ]
+        windows: Link {
+            c_sources: ["mf_audio.c"]
+            libs: ["mfplat", "mfuuid", "ole32", "oleaut32", "winhttp", "shell32"]
+        }
+    }
+}

@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to **BloodCast** are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-27
+
+### Added
+- **Blood UI Edition (`bloodcast_ui/`)**: Native GPU-rendered Windows podcast player written in **Blood** (`ui`, `ui.app`, `ui.kit`, `xml`, `audio`, `http`).
+- **Real-time HTTPS Podcast Streaming**: Lightweight Windows Media Foundation (`IMFMediaEngine`) shim (`mf_audio.c`) with WinHTTP redirect resolution for multi-hop CDN podcast links (`pscrb.fm`, `podtrac`, etc.).
+- **Seekable Progress Bar**: Interactive `ui.kit.slider` scrubbing wired directly to `MfAudio.seek(...)` and `Msg.SeekTo`.
+- **Skip Silence Toggle**: Added **Skip Silence** button to the bottom player bar and Settings with live session time-saved counter.
+- **RSS Feed Episode Expansion**: Automatic `pkg/xml` parsing of up to 20 real episodes per cached `feed_*.xml` on startup, plus an expanded 18-episode starter catalog across 5 podcasts (*Darknet Diaries*, *99% Invisible*, *The Changelog*, *Radiolab*, *Hardcore History*).
+- **Custom BloodCast Icon**: Supersampled crimson **`B`** icon with lower-counter play triangle, pearl-silver gradient, top glass sheen, and radiating broadcast arcs (`bloodcast_icon.png` and multi-size `bloodcast.ico`).
+- **Window & App Icon Hookup**: Wired `bloodcast.ico` into both `bloodcast_ui` (`bc_apply_window_icon` via `WM_SETICON`) and the Flutter Windows runner (`windows/runner/resources/app_icon.ico`).
+- **Project Tooling**: Added MIT `LICENSE`, `CHANGELOG.md`, `README.md`, and `.gitignore`.
+
+### Fixed
+- Resolved working-directory lookup failures when launching `bloodcast_ui.exe` from outside its directory via `bc_init_cwd()` (`GetModuleFileNameA` + `SetCurrentDirectoryA`).
+- Fixed `MFSTARTUP_NOSOCKET` preventing Media Foundation network streaming (switched to `MFSTARTUP_FULL`).
+- Fixed relative local MP3 paths failing in `IMFMediaEngine::SetSource` via `GetFullPathNameA`.
+- Fixed XML `&amp;` entity unescaping in RSS `<enclosure url="...">` attributes.
+- Enabled `SetAutoPlay(TRUE)` on `IMFMediaEngine` for immediate stream startup.
+
+### Changed
+- Upgraded Blood toolchain to **0.0.24**.
+
+## [0.1.0] - 2026-12-27
+
+### Added
+- **Flutter Windows Edition (`lib/`, `windows/`)**: Native compiled Windows desktop podcast app inspired by AntennaPod with:
+  - Inbox, drag-and-drop Queue, Subscriptions grid & detail view, filterable Episodes, Downloads, History, Discover (live iTunes Search API), and Settings.
+  - Real RSS 2.0 & Atom parser, OPML import/export (AntennaPod-compatible), offline audio downloader, clickable show-note timestamps, and Podlove chapters.
+  - Variable playback speed (`0.5x`–`3.0x`), sleep timer, volume/mute, keyboard shortcuts, Dark/Light theme, and Windows Media Foundation audio via `audioplayers_windows`.
