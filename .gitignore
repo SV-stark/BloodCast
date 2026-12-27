@@ -10,6 +10,7 @@ bloodcast_ui/*.exp
 
 # Downloaded media & RSS caches
 bloodcast_ui/feed_*.xml
+bloodcast_ui/search_results.json
 bloodcast_ui/ep_*.mp3
 bloodcast_ui/bloodcast_demo.wav
 *.mp3

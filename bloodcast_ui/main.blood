@@ -8,6 +8,7 @@ pub enum NavTab {
     Episodes,
     Downloads,
     History,
+    Discover,
     Settings,
 }
 
@@ -19,7 +20,7 @@ pub enum EpisodeFilter {
     Favorites,
 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     SelectNav { tab: NavTab },
     SelectFilter { filter: EpisodeFilter },
@@ -48,6 +49,18 @@ pub enum Msg {
     Tick,
     FilterPodcast { podcast_id: u64 },
     ClearPodcastFilter,
+    SetSearchQuery { query: str },
+    RunSearch,
+    QuickTopic { topic: str },
+    SubscribeResult { index: u64 },
+}
+
+pub struct DiscoverResult {
+    title: str
+    author: str
+    feed_url: str
+    category: str
+    artwork_url: str
 }
 
 pub struct Podcast {
@@ -97,6 +110,10 @@ pub struct AppState {
     podcasts: Vec<Podcast> = []
     episodes: Vec<Episode> = []
     queue: Vec<u64> = []
+    search_query: str = ""
+    search_results: Vec<DiscoverResult> = []
+    search_pending: bool = false
+    search_status: str = "Search millions of free podcasts via iTunes (same directory as AntennaPod) or paste an RSS URL"
 }
 
 fn speed_value(idx: u64) -> f32 {
@@ -546,6 +563,148 @@ fn podcast_title(s: AppState, podcast_id: u64) -> str {
     }
 }
 
+fn podcast_subscribed_url(s: AppState, url: str) -> bool {
+    for i in 0u64..s.podcasts.len() {
+        if s.podcasts[i].feed_url == url { return true }
+    }
+    false
+}
+
+/// Derives a crisp 2-letter monogram for podcast artwork tiles (e.g. "Darknet Diaries" -> "DD").
+pub fn artwork_monogram(title: str) -> str {
+    let words = title.trim().split(" ")
+    let a: str = ""
+    let b: str = ""
+    for i in 0u64..words.len() {
+        let w = words[i].trim()
+        if w.is_empty() { continue }
+        let ch = w[0u64..w.floor_char_boundary(1u64)]
+        if a.is_empty() {
+            a = ch.clone()
+        } else if b.is_empty() {
+            b = ch.clone()
+            break
+        }
+    }
+    if a.is_empty() { return "BC" }
+    if b.is_empty() {
+        let t = title.trim()
+        if t.len() >= 2u64 {
+            return t[0u64..t.floor_char_boundary(2u64)].clone()
+        }
+        return a
+    }
+    "$a$b"
+}
+
+fn artwork_color(pod_id: u64) -> ui.Color {
+    match pod_id % 6u64 {
+        0u64 => ui.Color.srgb(225u8, 29u8, 72u8, 1.0),   // BloodCast crimson
+        1u64 => ui.Color.srgb(99u8, 102u8, 241u8, 1.0),  // Indigo
+        2u64 => ui.Color.srgb(16u8, 185u8, 129u8, 1.0),  // Emerald
+        3u64 => ui.Color.srgb(245u8, 158u8, 11u8, 1.0),  // Amber
+        4u64 => ui.Color.srgb(168u8, 85u8, 247u8, 1.0),  // Violet
+        _ => ui.Color.srgb(14u8, 165u8, 233u8, 1.0),     // Cyan
+    }
+}
+
+fn artwork_bg(pod_id: u64) -> ui.Color {
+    match pod_id % 6u64 {
+        0u64 => ui.Color.srgb(76u8, 14u8, 30u8, 1.0),
+        1u64 => ui.Color.srgb(30u8, 27u8, 75u8, 1.0),
+        2u64 => ui.Color.srgb(6u8, 56u8, 42u8, 1.0),
+        3u64 => ui.Color.srgb(69u8, 42u8, 8u8, 1.0),
+        4u64 => ui.Color.srgb(52u8, 20u8, 78u8, 1.0),
+        _ => ui.Color.srgb(12u8, 50u8, 74u8, 1.0),
+    }
+}
+
+priv fn draw_artwork(mut v: ui.View<Msg>, key: str, title: str, pod_id: u64, size: f32) {
+    let rad = if size >= 80.0 { 14.0 } else { 10.0 }
+    let font_sz = if size >= 80.0 { 26.0 } else if size >= 56.0 { 18.0 } else { 14.0 }
+    let tile_st = v.style(ui.Style {
+        bg: .Some(artwork_bg(pod_id)),
+        border: .Some(artwork_color(pod_id)),
+        border_w: 1.5,
+        radius: rad,
+    })
+    let mono_st = v.style(ui.Style {
+        color: .Some(artwork_color(pod_id)),
+        font: ui.Font { size_pt: font_sz, face: ui.FACE_BOLD, explicit_face: true },
+    })
+    v.col(key, ui.Box { style: tile_st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
+        v.text("${key}_m", artwork_monogram(title), mono_st)
+    }
+}
+
+fn json_extract_str(block: str, key: str) -> str {
+    let needle = "\"$key\":\""
+    let start = block.find(needle) catch { NotFound { .. } => return "" }
+    let from = start + needle.len()
+    if from >= block.len() { return "" }
+    let tail = block[from..block.len()]
+    let end = tail.find("\"") catch { NotFound { .. } => return "" }
+    let piece = tail[0u64..end].clone()
+    piece.replace("\\\"", "\"").replace("\\/", "/")
+}
+
+/// Parses iTunes Search API JSON (`https://itunes.apple.com/search?media=podcast&...`) into `DiscoverResult`s.
+pub fn parse_itunes_json(raw: str) -> Vec<DiscoverResult> {
+    let out: Vec<DiscoverResult> = []
+    let parts = raw.split("\"wrapperType\":\"track\"")
+    for i in 1u64..parts.len() {
+        let block = parts[i]
+        let feed_url = json_extract_str(block, "feedUrl")
+        if feed_url.is_empty() { continue }
+        let title = json_extract_str(block, "collectionName")
+        let author = json_extract_str(block, "artistName")
+        let category = json_extract_str(block, "primaryGenreName")
+        let artwork = json_extract_str(block, "artworkUrl600")
+        out.push(DiscoverResult {
+            title: if title.is_empty() { "Untitled Podcast" } else { title },
+            author,
+            feed_url,
+            category,
+            artwork_url: artwork,
+        })
+        if out.len() >= 16u64 { break }
+    }
+    out
+}
+
+fn curated_discover() -> Vec<DiscoverResult> {
+    [
+        DiscoverResult {
+            title: "Syntax - Web Development",
+            author: "Wes Bos & Scott Tolinski",
+            feed_url: "https://feed.syntax.fm/rss",
+            category: "Technology",
+            artwork_url: "",
+        },
+        DiscoverResult {
+            title: "Lex Fridman Podcast",
+            author: "Lex Fridman",
+            feed_url: "https://lexfridman.com/feed/podcast/",
+            category: "Science",
+            artwork_url: "",
+        },
+        DiscoverResult {
+            title: "Stuff You Should Know",
+            author: "iHeartPodcasts",
+            feed_url: "https://www.omnycontent.com/d/playlist/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/44710ecc-10bb-48d1-93c7-ae270180c33e/podcast.rss",
+            category: "Education",
+            artwork_url: "",
+        },
+        DiscoverResult {
+            title: "Command Line Heroes",
+            author: "Red Hat",
+            feed_url: "https://feeds.pacific-content.com/commandlineheroes",
+            category: "Technology",
+            artwork_url: "",
+        },
+    ]
+}
+
 pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         Msg.SelectNav { tab } => {
@@ -560,6 +719,30 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.selected_podcast_id = .Some(podcast_id)
         }
         Msg.ClearPodcastFilter => s.selected_podcast_id = .None
+        Msg.SetSearchQuery { query } => s.search_query = move query
+        Msg.QuickTopic { topic } => s.search_query = move topic
+        Msg.RunSearch => ()
+        Msg.SubscribeResult { index } => {
+            if index < s.search_results.len() {
+                let item = s.search_results[index].clone()
+                if !podcast_subscribed_url(s, item.feed_url) {
+                    let new_id = s.podcasts.len()
+                    s.podcasts.push(Podcast {
+                        id: new_id,
+                        title: item.title.clone(),
+                        author: item.author.clone(),
+                        category: item.category.clone(),
+                        description: "Subscribed from Discover directory.",
+                        feed_url: item.feed_url.clone(),
+                    })
+                    s.selected_podcast_id = .Some(new_id)
+                    s.nav = .Subscriptions
+                    s.status_text = "Subscribed to ${item.title}"
+                } else {
+                    s.status_text = "Already subscribed to ${item.title}"
+                }
+            }
+        }
         Msg.PlayEpisode { id } => {
             if find_episode_index(s, id) is .Some(idx) {
                 let same = s.current_id == .Some(id)
@@ -855,6 +1038,7 @@ priv fn draw_episode_card(
     v.col(key, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         v.on_click(Msg.InspectEpisode { id: ep.id })
         v.row("${key}_top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            draw_artwork(mut v, "${key}_art", pod_name, ep.podcast_id, 52.0)
             v.col("${key}_info", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                 v.row("${key}_meta_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     v.text("${key}_meta", meta_line, meta_st)
@@ -959,6 +1143,9 @@ fn draw_inspector(mut v: ui.View<Msg>, s: AppState, ep: Episode) {
             ui.kit.button(mut v, "insp_close", "Close", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, Msg.CloseInspector)
         }
         ui.kit.divider_h(mut v, "insp_div", .Dark)
+        v.row("insp_art_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            draw_artwork(mut v, "insp_art", pod_name, ep.podcast_id, 96.0)
+        }
         v.text("insp_pod", pod_name, lbl_st)
         v.text("insp_title", ep.title, title_st)
         v.text("insp_meta", "${ep.pub_date}  •  ${format_duration_short(ep.duration_sec)}  •  ${ep.size_mb} MB", meta_st)
@@ -1115,8 +1302,9 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                     for i in 0u64..s.podcasts.len() {
                         let pod = s.podcasts[i]
                         let unread = podcast_unread(s, pod.id)
-                        v.row("sub_${pod.id}", ui.Box { style: pcard_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("sub_${pod.id}", ui.Box { style: pcard_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 14.0 }) { mut v =>
                             v.on_click(Msg.FilterPodcast { podcast_id: pod.id })
+                            draw_artwork(mut v, "sub_art_${pod.id}", pod.title, pod.id, 62.0)
                             v.col("sub_i_${pod.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                                 v.text("sub_t_${pod.id}", pod.title, ptitle_st)
                                 v.text("sub_a_${pod.id}", "${pod.author}  •  ${pod.category}", muted_st)
@@ -1205,6 +1393,73 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                     v.text("empty_hi", "No playback history yet.", muted_st)
                 }
             }
+            .Discover => {
+                draw_header(mut v, "hdr_disc", "Discover", s.search_status)
+                let search_st = v.style(ui.Style {
+                    bg: .Some(c_card()),
+                    border: .Some(c_border()),
+                    border_w: 1.0,
+                    radius: 10.0,
+                    pad: insets_xy(10.0, 4.0),
+                    color: .Some(c_text()),
+                })
+                v.row("disc_bar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.field(
+                        "disc_q",
+                        "Search podcasts or paste RSS URL...",
+                        s.search_query,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: search_st },
+                        { move q => Msg.SetSearchQuery { query: move q } },
+                    )
+                    ui.kit.button(
+                        mut v,
+                        "disc_go",
+                        if s.search_pending { "Searching..." } else { "Search" },
+                        ui.kit.ButtonStyle { kind: .Primary, size: .Md },
+                        .Dark,
+                        Msg.RunSearch,
+                    )
+                }
+                v.row("disc_topics", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    ui.kit.button(mut v, "tp_tech", "Technology", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.QuickTopic { topic: "technology" })
+                    ui.kit.button(mut v, "tp_sci", "Science", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.QuickTopic { topic: "science" })
+                    ui.kit.button(mut v, "tp_hist", "History", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.QuickTopic { topic: "history" })
+                    ui.kit.button(mut v, "tp_news", "News", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.QuickTopic { topic: "news" })
+                    ui.kit.button(mut v, "tp_com", "Comedy", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.QuickTopic { topic: "comedy" })
+                    ui.kit.button(mut v, "tp_des", "Design", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.QuickTopic { topic: "design" })
+                }
+                let dcard_st = v.style(ui.Style {
+                    bg: .Some(c_card()),
+                    hover_bg: .Some(c_elevated()),
+                    border: .Some(c_border()),
+                    border_w: 1.0,
+                    radius: 12.0,
+                    pad: insets_all(14.0),
+                })
+                let dtitle_st = v.style(ui.Style {
+                    color: .Some(c_text()),
+                    font: ui.Font { size_pt: 14.5, face: ui.FACE_BOLD, explicit_face: true },
+                })
+                for i in 0u64..s.search_results.len() {
+                    let res = s.search_results[i]
+                    let subscribed = podcast_subscribed_url(s, res.feed_url)
+                    v.row("dr_$i", ui.Box { style: dcard_st, w: .Fill, h: .Hug, gap: 14.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        draw_artwork(mut v, "dr_art_$i", res.title, i + 10u64, 56.0)
+                        v.col("dr_i_$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                            v.text("dr_t_$i", res.title, dtitle_st)
+                            v.text("dr_a_$i", "${res.author}  •  ${res.category}", muted_st)
+                        }
+                        ui.kit.button(
+                            mut v,
+                            "dr_sub_$i",
+                            if subscribed { "Subscribed" } else { "Subscribe" },
+                            ui.kit.ButtonStyle { kind: if subscribed { .Secondary } else { .Primary }, size: .Sm, disabled: subscribed },
+                            .Dark,
+                            Msg.SubscribeResult { index: i },
+                        )
+                    }
+                }
+            }
             .Settings => {
                 draw_header(mut v, "hdr_set", "Settings", "AntennaPod-style queue automation and playback controls")
                 let scard_st = v.style(ui.Style {
@@ -1263,10 +1518,12 @@ fn draw_player_bar(mut v: ui.View<Msg>, s: AppState) {
     let now_pod: str = "Select an episode to start listening"
     let pos_sec: u64 = 0u64
     let dur_sec: u64 = 0u64
+    let cur_pod_id: u64 = 0u64
     if s.current_id is .Some(id) {
         if find_episode_index(s, id) is .Some(idx) {
             now_title = s.episodes[idx].title.clone()
             now_pod = podcast_title(s, s.episodes[idx].podcast_id)
+            cur_pod_id = s.episodes[idx].podcast_id
             pos_sec = s.episodes[idx].position_sec
             dur_sec = s.episodes[idx].duration_sec
         }
@@ -1274,9 +1531,12 @@ fn draw_player_bar(mut v: ui.View<Msg>, s: AppState) {
 
     v.col("player_bar", ui.Box { style: bar_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         v.row("pb_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 16.0 }) { mut v =>
-            v.col("pb_info", ui.Box { w: .Fixed { pt: 340.0 }, h: .Hug, gap: 2.0 }) { mut v =>
-                v.text("pb_title", now_title, title_st)
-                v.text("pb_pod", "$now_pod  •  ${s.status_text}", sub_st)
+            v.row("pb_left", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                draw_artwork(mut v, "pb_art", now_pod, cur_pod_id, 44.0)
+                v.col("pb_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("pb_title", now_title, title_st)
+                    v.text("pb_pod", "$now_pod  •  ${s.status_text}", sub_st)
+                }
             }
             v.row("pb_transport", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 v.text("pb_pos", format_time(pos_sec), time_st)
@@ -1360,7 +1620,9 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                 draw_nav_item(mut v, "nav_eps", "Episodes", s.episodes.len(), s.nav == .Episodes, .Episodes)
                 draw_nav_item(mut v, "nav_dl", "Downloads", downloaded_count(s), s.nav == .Downloads, .Downloads)
                 draw_nav_item(mut v, "nav_hist", "History", 0u64, s.nav == .History, .History)
-                v.text("nav_s3", "  APP", sect_st)
+                v.text("nav_s3", "  DISCOVERY", sect_st)
+                draw_nav_item(mut v, "nav_disc", "Discover", 0u64, s.nav == .Discover, .Discover)
+                v.text("nav_s4", "  APP", sect_st)
                 draw_nav_item(mut v, "nav_set", "Settings", 0u64, s.nav == .Settings, .Settings)
             }
             draw_main_content(mut v, s)
@@ -1646,8 +1908,50 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
         Msg.Tick => true,
         _ => false,
     }
+    let is_search = match msg {
+        Msg.RunSearch => true,
+        Msg.QuickTopic { .. } => true,
+        _ => false,
+    }
+    let is_sub = match msg {
+        Msg.SubscribeResult { .. } => true,
+        _ => false,
+    }
     on(mut s, move msg, mut cmds)
-    if is_play_toggle {
+    if is_search {
+        let q = s.search_query.trim()
+        if q.starts_with("http://") || q.starts_with("https://") {
+            let new_id = s.podcasts.len()
+            s.podcasts.push(Podcast {
+                id: new_id,
+                title: "Custom RSS Podcast",
+                author: "RSS Feed",
+                category: "Subscribed",
+                description: q.clone(),
+                feed_url: q.clone(),
+            })
+            spawn_download(q, "feed_${new_id}.xml")
+            s.selected_podcast_id = .Some(new_id)
+            s.nav = .Subscriptions
+            s.search_status = "Subscribed to RSS feed"
+        } else if !q.is_empty() {
+            let encoded = q.replace(" ", "+")
+            let api_url = "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=16&term=$encoded"
+            spawn_download(api_url, "search_results.json")
+            s.search_pending = true
+            s.search_status = "Searching iTunes directory for \"$q\"..."
+            if !s.timer_armed {
+                s.timer_armed = true
+                cmds.after(std.time.millis(1000i64), Msg.Tick)
+            }
+        }
+    } else if is_sub {
+        if s.selected_podcast_id is .Some(pid) {
+            if find_podcast_index(s, pid) is .Some(pi) {
+                spawn_download(s.podcasts[pi].feed_url, "feed_${pid}.xml")
+            }
+        }
+    } else if is_play_toggle {
         if s.is_playing {
             if s.current_id is .Some(id) {
                 if find_episode_index(s, id) is .Some(idx) {
@@ -1691,14 +1995,49 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
         }
     } else if is_speed && s.is_playing {
         MfAudio.set_speed(speed_value(s.speed_idx).to_f64())
-    } else if is_tick && s.is_playing {
-        MfAudio.apply_window_icon()
-        let pos = MfAudio.position()
-        let dur = MfAudio.duration()
-        if s.current_id is .Some(id) {
-            if find_episode_index(s, id) is .Some(idx) {
-                if pos > 0.0 { s.episodes[idx].position_sec = pos.to_u64() }
-                if dur > 1.0 { s.episodes[idx].duration_sec = dur.to_u64() }
+    } else if is_tick {
+        if s.search_pending {
+            let ready = std.sys.Fs.exists("search_results.json") catch { std.sys.IoError { .. } => false }
+            if ready {
+                let raw_res = std.sys.Fs.read_text("search_results.json") catch {
+                    std.sys.IoError { .. } => {
+                        s.search_pending = false
+                        s.search_status = "Failed reading search results"
+                        return
+                    }
+                    std.Malformed { .. } => {
+                        s.search_pending = false
+                        s.search_status = "Invalid UTF-8 in search results"
+                        return
+                    }
+                }
+                if raw_res.len() > 20u64 {
+                    let parsed = parse_itunes_json(raw_res)
+                    s.search_pending = false
+                    if parsed.is_empty() {
+                        s.search_status = "No podcasts found — try another keyword or paste an RSS URL"
+                    } else {
+                        s.search_status = "Found ${parsed.len()} podcasts via iTunes directory"
+                        s.search_results = move parsed
+                    }
+                } else if !s.timer_armed {
+                    s.timer_armed = true
+                    cmds.after(std.time.millis(1000i64), Msg.Tick)
+                }
+            } else if !s.timer_armed {
+                s.timer_armed = true
+                cmds.after(std.time.millis(1000i64), Msg.Tick)
+            }
+        }
+        if s.is_playing {
+            MfAudio.apply_window_icon()
+            let pos = MfAudio.position()
+            let dur = MfAudio.duration()
+            if s.current_id is .Some(id) {
+                if find_episode_index(s, id) is .Some(idx) {
+                    if pos > 0.0 { s.episodes[idx].position_sec = pos.to_u64() }
+                    if dur > 1.0 { s.episodes[idx].duration_sec = dur.to_u64() }
+                }
             }
         }
     }
@@ -1710,6 +2049,7 @@ pub fn main() -> u8 {
             MfAudio.init_cwd()
             ensure_demo_audio()
             let state = initial_state()
+            state.search_results = curated_discover()
             load_cached_rss_episodes(mut state)
             let code = provide { ui.WindowHost } {
                 ui.app.run(
