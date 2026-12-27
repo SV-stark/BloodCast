@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BloodCast — Native Windows Podcast Player</title>
+  <meta name="description" content="A stupidly fast native Windows podcast player inspired by AntennaPod, built with Blood UI 0.0.25 and Windows Media Foundation." />
+  <link rel="icon" type="image/png" href="assets/bloodcast_icon.png" />
+  <style>
+    :root {
+      --bg: #09090d;
+      --surface: #111118;
+      --card: #15151f;
+      --elevated: #1c1c28;
+      --border: #252534;
+      --text: #f4f4f8;
+      --muted: #9898ad;
+      --dim: #66667a;
+      --crimson: #e11d48;
+      --crimson-bright: #f43f5e;
+      --crimson-soft: rgba(225, 29, 72, 0.14);
+      --emerald: #10b981;
+      --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    /* Top Nav */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(12px);
+      background: rgba(9, 9, 13, 0.82);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+    }
+    .brand img { width: 28px; height: 28px; border-radius: 7px; }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .nav-links a:hover { color: var(--text); }
+    .badge-ver {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--crimson-bright);
+      background: var(--crimson-soft);
+      border: 1px solid rgba(244, 63, 94, 0.3);
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+
+    /* Hero */
+    .hero {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 76px 24px 52px;
+      text-align: center;
+    }
+    .hero-icon {
+      width: 116px;
+      height: 116px;
+      border-radius: 26px;
+      margin-bottom: 24px;
+      box-shadow: 0 24px 64px rgba(225, 29, 72, 0.32);
+    }
+    h1 {
+      font-size: clamp(2.5rem, 6vw, 4.1rem);
+      font-weight: 800;
+      letter-spacing: -0.04em;
+      line-height: 1.05;
+      margin-bottom: 16px;
+    }
+    h1 span { color: var(--crimson-bright); }
+    .lead {
+      max-width: 640px;
+      margin: 0 auto 30px;
+      font-size: 18px;
+      color: var(--muted);
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--crimson);
+      border-color: var(--crimson-bright);
+      color: #fff;
+      box-shadow: 0 8px 28px rgba(225, 29, 72, 0.32);
+    }
+    .btn-primary:hover { background: var(--crimson-bright); }
+    .btn-secondary {
+      background: var(--card);
+      color: var(--text);
+    }
+    .btn-secondary:hover { border-color: var(--muted); }
+
+    .install-cmd {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 16px;
+      color: var(--muted);
+    }
+    .install-cmd b { color: var(--crimson-bright); }
+
+    /* Interactive App Showcase */
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px 72px;
+    }
+    .window-frame {
+      background: #0d0d13;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 36px 96px rgba(0, 0, 0, 0.65);
+    }
+    .titlebar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      background: #14141d;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #333345; }
+    .dot.r { background: #e11d48; }
+    .app-grid {
+      display: grid;
+      grid-template-columns: 205px 1fr;
+      min-height: 390px;
+    }
+    .sidebar {
+      background: #111117;
+      border-right: 1px solid var(--border);
+      padding: 16px 10px;
+      font-size: 13px;
+    }
+    .sb-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 8px 16px;
+      font-weight: 800;
+    }
+    .sb-brand img { width: 24px; height: 24px; border-radius: 6px; }
+    .sb-label {
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: var(--dim);
+      padding: 10px 10px 4px;
+      font-weight: 700;
+    }
+    .sb-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .sb-item.active {
+      background: var(--crimson-soft);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .sb-badge {
+      font-size: 10.5px;
+      background: var(--elevated);
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-family: var(--mono);
+    }
+    .sb-item.active .sb-badge { background: var(--crimson); color: #fff; }
+    .main-pane { padding: 20px 22px; display: flex; flex-direction: column; gap: 10px; }
+    .main-pane h3 { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
+    .main-pane .sub { font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+    .ep-card {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 13px;
+    }
+    .ep-card.playing { border-color: var(--crimson); background: var(--elevated); }
+    .art {
+      width: 46px;
+      height: 46px;
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .art.c0 { background: #4c0e1e; border: 1.5px solid #e11d48; color: #f43f5e; }
+    .art.c1 { background: #1e1b4b; border: 1.5px solid #6366f1; color: #818cf8; }
+    .art.c2 { background: #06382a; border: 1.5px solid #10b981; color: #34d399; }
+    .art.c3 { background: #452a08; border: 1.5px solid #f59e0b; color: #fbbf24; }
+    .ep-meta { font-size: 11px; color: var(--muted); }
+    .ep-card.playing .ep-meta { color: var(--crimson-bright); font-weight: 600; }
+    .ep-title { font-size: 13.5px; font-weight: 700; }
+    .ep-btn {
+      margin-left: auto;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 7px;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .ep-card.playing .ep-btn { background: var(--crimson); border-color: var(--crimson-bright); }
+    .player-bar {
+      background: #111117;
+      border-top: 1px solid var(--border);
+      padding: 12px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .pb-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      font-size: 12.5px;
+      flex-wrap: wrap;
+    }
+    .pb-pills { display: flex; gap: 6px; font-family: var(--mono); font-size: 11px; }
+    .pill {
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      color: var(--text);
+    }
+    .pill.on { background: var(--crimson-soft); border-color: var(--crimson); color: var(--crimson-bright); }
+    .scrubber { width: 100%; accent-color: var(--crimson); cursor: pointer; }
+    .preview-note {
+      text-align: center;
+      font-size: 12px;
+      color: var(--dim);
+      margin-top: 12px;
+      font-family: var(--mono);
+    }
+
+    /* Section Headers */
+    section.block {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 52px 24px;
+      border-top: 1px solid var(--border);
+    }
+    .sec-tag {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--crimson-bright);
+      margin-bottom: 8px;
+    }
+    h2 {
+      font-size: clamp(1.7rem, 3vw, 2.3rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      margin-bottom: 24px;
+    }
+
+    /* Feature Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .card .mono-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--crimson-bright);
+      margin-bottom: 8px;
+      display: block;
+    }
+    .card h3 { font-size: 16px; font-weight: 700; margin-bottom: 6px; }
+    .card p { font-size: 13.5px; color: var(--muted); }
+
+    /* Code Box */
+    pre {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.65;
+      color: #e4e4ee;
+    }
+    .kw { color: #f43f5e; }
+    .fn { color: #60a5fa; }
+    .str { color: #34d399; }
+    .cm { color: #66667a; }
+
+    /* Packages Table */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    th, td {
+      text-align: left;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--dim);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    td code {
+      font-family: var(--mono);
+      color: var(--crimson-bright);
+      font-size: 12.5px;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 36px 24px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--dim);
+    }
+    footer a { color: var(--muted); }
+    footer a:hover { color: var(--text); }
+
+    @media (max-width: 720px) {
+      .app-grid { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <nav class="nav">
+      <a class="brand" href="#">
+        <img src="assets/bloodcast_icon.png" alt="BloodCast" />
+        BloodCast
+      </a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#code">Code</a>
+        <a href="#packages">Packages</a>
+        <a href="https://github.com/SV-stark/BloodCast">GitHub</a>
+        <span class="badge-ver">Blood 0.0.25</span>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <img class="hero-icon" src="assets/bloodcast_icon.png" alt="BloodCast crimson B icon" />
+      <h1>A stupidly fast native<br /><span>podcast player</span> for Windows.</h1>
+      <p class="lead">
+        Inspired by AntennaPod. Built with the <strong>Blood</strong> programming language, GPU-rendered native UI,
+        and real-time Windows Media Foundation HTTPS streaming. Zero Electron. Zero WebView. Zero garbage collector.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/SV-stark/BloodCast/releases/latest">Download Setup (.exe)</a>
+        <a class="btn btn-secondary" href="https://github.com/SV-stark/BloodCast">View Source on GitHub</a>
+      </div>
+      <div class="install-cmd">
+        <span><b>&gt;</b> cd bloodcast_ui &amp;&amp; blood build -o bloodcast_ui.exe</span>
+      </div>
+    </section>
+
+    <div class="container">
+      <div class="window-frame">
+        <div class="titlebar">
+          <span class="dot r"></span>
+          <span class="dot"></span>
+          <span class="dot"></span>
+          <span style="margin-left:8px;">BloodCast — Pure Blood UI</span>
+        </div>
+        <div class="app-grid">
+          <aside class="sidebar">
+            <div class="sb-brand">
+              <img src="assets/bloodcast_icon.png" alt="" />
+              <span>BloodCast</span>
+            </div>
+            <div class="sb-label">LISTEN</div>
+            <div class="sb-item active"><span>Inbox</span><span class="sb-badge">14</span></div>
+            <div class="sb-item"><span>Queue</span><span class="sb-badge">3</span></div>
+            <div class="sb-item"><span>Subscriptions</span><span class="sb-badge">5</span></div>
+            <div class="sb-label">LIBRARY</div>
+            <div class="sb-item"><span>Episodes</span><span class="sb-badge">38</span></div>
+            <div class="sb-item"><span>Downloads</span><span class="sb-badge">3</span></div>
+            <div class="sb-item"><span>History</span></div>
+            <div class="sb-label">DISCOVERY</div>
+            <div class="sb-item"><span>Discover</span></div>
+            <div class="sb-label">APP</div>
+            <div class="sb-item"><span>Settings</span></div>
+          </aside>
+          <div class="main-pane">
+            <h3>Inbox</h3>
+            <div class="sub">Real-time RSS streaming • Click any episode for show notes</div>
+            <div class="ep-card playing">
+              <div class="art c0">DD</div>
+              <div>
+                <div class="ep-meta">Darknet Diaries • 2h ago • 49m left • Streaming live HTTPS MP3</div>
+                <div class="ep-title">EP 154: The Ghost in the Switch</div>
+              </div>
+              <div class="ep-btn">Pause</div>
+            </div>
+            <div class="ep-card">
+              <div class="art c3">RL</div>
+              <div>
+                <div class="ep-meta">Radiolab • 2d ago • 31m • RSS Feed</div>
+                <div class="ep-title">The Speed of Time in Deep Ocean Trenches</div>
+              </div>
+              <div class="ep-btn">Play</div>
+            </div>
+            <div class="ep-card">
+              <div class="art c1">99</div>
+              <div>
+                <div class="ep-meta">99% Invisible • 6h ago • 43m</div>
+                <div class="ep-title">EP 602: Soundproofing the Modern City</div>
+              </div>
+              <div class="ep-btn">Play</div>
+            </div>
+            <div class="ep-card">
+              <div class="art c2">TC</div>
+              <div>
+                <div class="ep-meta">The Changelog • Yesterday • 1h 9m • Offline</div>
+                <div class="ep-title">Zero-GC Systems Languages in 2026</div>
+              </div>
+              <div class="ep-btn">Play</div>
+            </div>
+          </div>
+        </div>
+        <div class="player-bar">
+          <div class="pb-top">
+            <div><strong>EP 154: The Ghost in the Switch</strong> <span style="color:var(--muted);">• Darknet Diaries</span></div>
+            <div class="pb-pills">
+              <span class="pill">-15s</span>
+              <span class="pill on">Pause</span>
+              <span class="pill">+30s</span>
+              <span class="pill on">Skip Silence: ON</span>
+              <span class="pill">1.25x</span>
+              <span class="pill">Sleep: 30m</span>
+            </div>
+          </div>
+          <input class="scrubber" type="range" min="0" max="3420" value="942" aria-label="Seek preview" />
+        </div>
+      </div>
+      <div class="preview-note">Interactive UI layout preview matching BloodCast (Blood UI Edition). Scrubber is draggable.</div>
+    </div>
+
+    <section class="block" id="features">
+      <div class="sec-tag">Batteries Included</div>
+      <h2>Built for real listening.</h2>
+      <div class="grid">
+        <div class="card">
+          <span class="mono-tag">IMFMediaEngine + WinHTTP</span>
+          <h3>Real-Time HTTPS Streaming</h3>
+          <p>Streams live MP3 enclosures straight from RSS feeds with automatic redirect resolution for multi-hop CDNs like pscrb.fm and podtrac.</p>
+        </div>
+        <div class="card">
+          <span class="mono-tag">pkg/image → ui.View.image_styled</span>
+          <h3>Pure Blood Artwork Decoding</h3>
+          <p>Downloads podcast JPEG/PNG covers and decodes/resizes them in pure Blood into GPU textures — zero WIC C code required.</p>
+        </div>
+        <div class="card">
+          <span class="mono-tag">AntennaPod Parity</span>
+          <h3>Discover, Queue &amp; OPML</h3>
+          <p>Live search via the free iTunes Search API, auto-refresh on subscribe and startup, Skip Silence toggle, seekable slider, and OPML import/export.</p>
+        </div>
+        <div class="card">
+          <span class="mono-tag">pkg/fuzzy + pkg/html</span>
+          <h3>Fuzzy Search &amp; Clean Show Notes</h3>
+          <p>Instant scored fuzzy filtering across episodes and podcasts paired with full HTML entity decoding for titles, URLs, and notes.</p>
+        </div>
+        <div class="card">
+          <span class="mono-tag">pkg/kv + pkg/cache</span>
+          <h3>Embedded LSM Database</h3>
+          <p>Persistent linear-typed key-value storage for subscriptions plus a bounded LRU cache for decoded GPU artwork handles.</p>
+        </div>
+        <div class="card">
+          <span class="mono-tag">Blood 0.0.25</span>
+          <h3>Zero-Warning Native Binary</h3>
+          <p>Embeds bloodcast.ico and PE VERSIONINFO directly from package.blood. Automated CI checks lint, types, tests, and Inno Setup releases.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="code">
+      <div class="sec-tag">Idiomatic Blood</div>
+      <h2>Clean, linear-safe, testable.</h2>
+      <pre><span class="cm">// Pure Blood fuzzy episode filter (integrations.blood)</span>
+<span class="kw">pub fn</span> <span class="fn">fuzzy_match_episode</span>(query: str, title: str, pod_name: str) -&gt; bool {
+    <span class="kw">let</span> q = query.trim()
+    <span class="kw">if</span> q.is_empty() { <span class="kw">return true</span> }
+    <span class="kw">let</span> m = fuzzy.Matcher.new(.Smart)
+    <span class="kw">let</span> needle = std.bytes.of_str(q)
+    <span class="kw">if</span> m.score_only(needle.view_of(), std.bytes.of_str(title).view_of()).is_some() {
+        <span class="kw">return true</span>
+    }
+    m.score_only(needle.view_of(), std.bytes.of_str(pod_name).view_of()).is_some()
+}
+
+<span class="cm">// Linear embedded KV persistence (compile-time close guarantee)</span>
+<span class="kw">let</span> db = kv.KvDb.open(<span class="str">"bloodcast_db"</span>) <span class="kw">catch</span> { ... }
+<span class="kw">let</span> _ = db.put(k.view_of(), v.view_of()) <span class="kw">catch</span> { ... }
+<span class="kw">let</span> _ = kv.KvDb.close(<span class="kw">move</span> db) <span class="kw">catch</span> { ... }</pre>
+    </section>
+
+    <section class="block" id="packages">
+      <div class="sec-tag">Blood 0.0.25 Ecosystem</div>
+      <h2>24 verified dependencies.</h2>
+      <table>
+        <thead>
+          <tr><th>Package</th><th>Role in BloodCast</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>ui</code> / <code>ui.app</code> / <code>ui.inbox</code></td><td>GPU-rendered desktop window, layout, controls, slider, and event runner</td></tr>
+          <tr><td><code>image</code></td><td>Pure Blood JPEG/PNG decoding and square resizing for podcast covers</td></tr>
+          <tr><td><code>xml</code></td><td>Streaming RSS 2.0 &amp; OPML 2.0 parser (enclosures, items, artwork URLs)</td></tr>
+          <tr><td><code>kv</code></td><td>Embedded LSM key-value database for persistent subscriptions</td></tr>
+          <tr><td><code>html</code></td><td>HTML entity decoding and attribute escaping for RSS/OPML</td></tr>
+          <tr><td><code>fuzzy</code></td><td>Scored fuzzy matching across episode titles and show names</td></tr>
+          <tr><td><code>cache</code></td><td>Bounded LRU cache for uploaded artwork texture handles</td></tr>
+          <tr><td><code>audio</code> &amp; <code>time</code></td><td>WAV preview synthesis and timezone-aware date helpers</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      <strong>BloodCast</strong> • MIT License © 2026 <a href="https://github.com/SV-stark">SV-stark</a> •
+      Built with <a href="https://blood-lang.org/">Blood</a> •
+      Inspired by <a href="https://antennapod.org/">AntennaPod</a>
+    </p>
+  </footer>
+
+</body>
+</html>

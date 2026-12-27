@@ -1,13 +1,27 @@
 Package {
     name: "bloodcast_ui"
-    version: "0.1.0"
+    version: "0.2.2"
     entry: "bloodcast_ui.main"
+    windows: Windows {
+        icon: "bloodcast.ico"
+        product: "BloodCast"
+        description: "Native Windows podcast player inspired by AntennaPod"
+        company: "SV-stark"
+        copyright: "Copyright (c) 2026 SV-stark"
+    }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
         Dep { name: "xml", source: .Blood }
         Dep { name: "audio", source: .Blood, caps: [.Fs] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "html", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "cache", source: .Blood }
+        Dep { name: "kv", source: .Blood, caps: [.Fs] }
+        Dep { name: "ui.inbox", source: .Blood }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
     ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
@@ -26,12 +40,13 @@ Package {
             "bc_mf_close",
             "bc_init_cwd",
             "bc_apply_window_icon",
-            "bc_decode_image_rgba",
+            "bc_pick_open_opml",
+            "bc_pick_save_opml",
             "ShellExecuteA",
         ]
         windows: Link {
             c_sources: ["mf_audio.c"]
-            libs: ["mfplat", "mfuuid", "ole32", "oleaut32", "winhttp", "shell32", "windowscodecs"]
+            libs: ["mfplat", "mfuuid", "ole32", "oleaut32", "winhttp", "shell32", "comdlg32"]
         }
     }
 }

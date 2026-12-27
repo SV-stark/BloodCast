@@ -7,7 +7,7 @@
 #include <mfmediaengine.h>
 #include <audiosessiontypes.h>
 #include <winhttp.h>
-#include <wincodec.h>
+#include <commdlg.h>
 #include <math.h>
 #include <string.h>
 
@@ -284,67 +284,31 @@ void bc_init_cwd(void) {
     }
 }
 
-int bc_decode_image_rgba(const char *path, unsigned char *out_rgba, unsigned int target_w, unsigned int target_h) {
-    if (path == NULL || out_rgba == NULL || target_w == 0 || target_h == 0) return -1;
+int bc_pick_open_opml(char *out_path, unsigned int cap) {
+    if (!out_path || cap < 2) return 0;
+    out_path[0] = '\0';
+    OPENFILENAMEA ofn;
+    ZeroMemory(&ofn, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = "OPML Files (*.opml;*.xml)\0*.opml;*.xml\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = out_path;
+    ofn.nMaxFile = cap;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameA(&ofn) ? 1 : 0;
+}
 
-    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    (void)hr;
-
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
-    if (wlen <= 0) return -2;
-    WCHAR *wpath = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)wlen * sizeof(WCHAR));
-    if (wpath == NULL) return -3;
-    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, wlen);
-
-    IWICImagingFactory *factory = NULL;
-    IWICBitmapDecoder *decoder = NULL;
-    IWICBitmapFrameDecode *frame = NULL;
-    IWICBitmapScaler *scaler = NULL;
-    IWICFormatConverter *conv = NULL;
-    int rc = -10;
-
-    hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&factory);
-    if (FAILED(hr) || !factory) { rc = (int)hr; goto done; }
-
-    hr = IWICImagingFactory_CreateDecoderFromFilename(factory, wpath, NULL, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder);
-    if (FAILED(hr) || !decoder) { rc = (int)hr; goto done; }
-
-    hr = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
-    if (FAILED(hr) || !frame) { rc = (int)hr; goto done; }
-
-    hr = IWICImagingFactory_CreateBitmapScaler(factory, &scaler);
-    if (FAILED(hr) || !scaler) { rc = (int)hr; goto done; }
-
-    hr = IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)frame, target_w, target_h, WICBitmapInterpolationModeFant);
-    if (FAILED(hr)) { rc = (int)hr; goto done; }
-
-    hr = IWICImagingFactory_CreateFormatConverter(factory, &conv);
-    if (FAILED(hr) || !conv) { rc = (int)hr; goto done; }
-
-    hr = IWICFormatConverter_Initialize(
-        conv,
-        (IWICBitmapSource *)scaler,
-        &GUID_WICPixelFormat32bppRGBA,
-        WICBitmapDitherTypeNone,
-        NULL,
-        0.0,
-        WICBitmapPaletteTypeCustom
-    );
-    if (FAILED(hr)) { rc = (int)hr; goto done; }
-
-    UINT stride = target_w * 4;
-    UINT buf_size = stride * target_h;
-    hr = IWICFormatConverter_CopyPixels(conv, NULL, stride, buf_size, out_rgba);
-    rc = SUCCEEDED(hr) ? 0 : (int)hr;
-
-done:
-    if (conv) IWICFormatConverter_Release(conv);
-    if (scaler) IWICBitmapScaler_Release(scaler);
-    if (frame) IWICBitmapFrameDecode_Release(frame);
-    if (decoder) IWICBitmapDecoder_Release(decoder);
-    if (factory) IWICImagingFactory_Release(factory);
-    HeapFree(GetProcessHeap(), 0, wpath);
-    return rc;
+int bc_pick_save_opml(char *out_path, unsigned int cap) {
+    if (!out_path || cap < 2) return 0;
+    strncpy_s(out_path, cap, "bloodcast-subscriptions.opml", _TRUNCATE);
+    OPENFILENAMEA ofn;
+    ZeroMemory(&ofn, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = "OPML Files (*.opml)\0*.opml\0All Files (*.*)\0*.*\0";
+    ofn.lpstrDefExt = "opml";
+    ofn.lpstrFile = out_path;
+    ofn.nMaxFile = cap;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+    return GetSaveFileNameA(&ofn) ? 1 : 0;
 }
 
 void bc_mf_close(void) {

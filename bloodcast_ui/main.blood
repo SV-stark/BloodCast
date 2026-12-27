@@ -54,6 +54,9 @@ pub enum Msg {
     QuickTopic { topic: str },
     SubscribeResult { index: u64 },
     RefreshAllFeeds,
+    SetEpisodeQuery { query: str },
+    ImportOpml,
+    ExportOpml,
 }
 
 pub struct DiscoverResult {
@@ -122,6 +125,7 @@ pub struct AppState {
     refreshing_all: bool = false
     brand_image_id: ui.ImageId = ui.ImageId.none()
     artwork_checked: Vec<u64> = []
+    episode_query: str = ""
 }
 
 fn speed_value(idx: u64) -> f32 {
@@ -747,6 +751,9 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.QuickTopic { topic } => s.search_query = move topic
         Msg.RunSearch => ()
         Msg.RefreshAllFeeds => ()
+        Msg.ImportOpml => ()
+        Msg.ExportOpml => ()
+        Msg.SetEpisodeQuery { query } => s.episode_query = move query
         Msg.SubscribeResult { index } => {
             if index < s.search_results.len() {
                 let item = s.search_results[index].clone()
@@ -1359,7 +1366,22 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                 }
             }
             .Episodes => {
-                draw_header(mut v, "hdr_eps", "Episodes", "Filter across your entire library")
+                draw_header(mut v, "hdr_eps", "Episodes", "Fuzzy search & filter across your entire library")
+                let ep_search_st = v.style(ui.Style {
+                    bg: .Some(c_card()),
+                    border: .Some(c_border()),
+                    border_w: 1.0,
+                    radius: 10.0,
+                    pad: insets_xy(10.0, 4.0),
+                    color: .Some(c_text()),
+                })
+                v.field(
+                    "ep_q",
+                    "Fuzzy search episodes or podcasts...",
+                    s.episode_query,
+                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ep_search_st },
+                    { move q => Msg.SetEpisodeQuery { query: move q } },
+                )
                 v.row("ep_filters", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                     ui.kit.button(mut v, "flt_all", "All", ui.kit.ButtonStyle { kind: if s.filter == .All { .Primary } else { .Secondary }, size: .Sm }, .Dark, Msg.SelectFilter { filter: .All })
                     ui.kit.button(mut v, "flt_un", "Unplayed", ui.kit.ButtonStyle { kind: if s.filter == .Unplayed { .Primary } else { .Secondary }, size: .Sm }, .Dark, Msg.SelectFilter { filter: .Unplayed })
@@ -1368,18 +1390,20 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                 }
                 for i in 0u64..s.episodes.len() {
                     let ep = s.episodes[i]
-                    let show = match s.filter {
+                    let pname = podcast_title(s, ep.podcast_id)
+                    let show_flt = match s.filter {
                         .All => true,
                         .Unplayed => !ep.played,
                         .Downloaded => ep.downloaded,
                         .Favorites => ep.favorite,
                     }
+                    let show = show_flt && fuzzy_match_episode(s.episode_query, ep.title, pname)
                     if show {
                         draw_episode_card(
                             mut v,
                             "ep_${ep.id}",
                             ep,
-                            podcast_title(s, ep.podcast_id),
+                            pname,
                             podcast_image_id(s, ep.podcast_id),
                             queue_contains(s, ep.id),
                             s.current_id == .Some(ep.id),
@@ -1541,6 +1565,14 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             .Dark,
                             Msg.RefreshAllFeeds,
                         )
+                    }
+                    ui.kit.divider_h(mut v, "sd5", .Dark)
+                    v.row("set_opml", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                        v.text("set_opml_l", "OPML Backup (AntennaPod compatible)", muted_st)
+                        v.row("set_opml_btns", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                            ui.kit.button(mut v, "set_imp", "Import OPML", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.ImportOpml)
+                            ui.kit.button(mut v, "set_exp", "Export OPML", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.ExportOpml)
+                        }
                     }
                 }
             }
@@ -1707,7 +1739,8 @@ extern service MfAudio {
     fn close() = "bc_mf_close";
     fn init_cwd() = "bc_init_cwd";
     fn apply_window_icon() = "bc_apply_window_icon";
-    fn decode_image_rgba(path: std.ffi.CStr, @ptr mut out: [u8], w: u32, h: u32) -> i32 = "bc_decode_image_rgba";
+    fn pick_open_opml(@ptr mut buf: [u8], cap: u32) -> i32 = "bc_pick_open_opml";
+    fn pick_save_opml(@ptr mut buf: [u8], cap: u32) -> i32 = "bc_pick_save_opml";
 }
 
 extern service Shell32 {
@@ -1753,7 +1786,7 @@ pub fn parse_first_enclosure_url(rss_bytes: [u8]) -> Option<str> {
                     let buf = sc.buffer()
                     if token.named(buf, "enclosure") {
                         if token.attr(buf, "url") is .Some(attr) {
-                            let val = attr.value(buf).replace("&amp;", "&")
+                            let val = clean_rss_text(attr.value(buf))
                             if val.starts_with("http://") || val.starts_with("https://") {
                                 return .Some(val)
                             }
@@ -1802,7 +1835,7 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
                         in_title = true
                     } else if in_item && token.named(buf, "enclosure") {
                         if token.attr(buf, "url") is .Some(attr) {
-                            let val = attr.value(buf).replace("&amp;", "&")
+                            let val = clean_rss_text(attr.value(buf))
                             if val.starts_with("http://") || val.starts_with("https://") {
                                 cur_url = val
                             }
@@ -1811,7 +1844,7 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
                 } else if token.kind == .EmptyTag {
                     if in_item && token.named(buf, "enclosure") {
                         if token.attr(buf, "url") is .Some(attr) {
-                            let val = attr.value(buf).replace("&amp;", "&")
+                            let val = clean_rss_text(attr.value(buf))
                             if val.starts_with("http://") || val.starts_with("https://") {
                                 cur_url = val
                             }
@@ -1883,15 +1916,19 @@ fn save_subscriptions(s: AppState) needs { std.sys.Fs } {
         }
     }
     let body = std.text.join(lines, "\n")
-    let _ = std.sys.write_text("subscriptions.txt", body) catch { std.sys.IoError { .. } => { return } }
+    kv_save_subscriptions(body)
 }
 
 fn load_saved_subscriptions(mut s: AppState) needs { std.sys.Fs } {
-    let exists = std.sys.Fs.exists("subscriptions.txt") catch { std.sys.IoError { .. } => false }
-    if !exists { return }
-    let text = std.sys.Fs.read_text("subscriptions.txt") catch {
-        std.sys.IoError { .. } => return
-        std.Malformed { .. } => return
+    let text = if kv_load_subscriptions() is .Some(kv_text) {
+        kv_text
+    } else {
+        let exists = std.sys.Fs.exists("subscriptions.txt") catch { std.sys.IoError { .. } => false }
+        if !exists { return }
+        std.sys.Fs.read_text("subscriptions.txt") catch {
+            std.sys.IoError { .. } => return
+            std.Malformed { .. } => return
+        }
     }
     let rows = text.lines()
     for i in 0u64..rows.len() {
@@ -2265,7 +2302,7 @@ pub fn parse_itunes_image_url(rss_bytes: [u8]) -> Option<str> {
                     let buf = sc.buffer()
                     if token.named(buf, "image") {
                         if token.attr(buf, "href") is .Some(attr) {
-                            let val = attr.value(buf).replace("&amp;", "&")
+                            let val = clean_rss_text(attr.value(buf))
                             if val.starts_with("http://") || val.starts_with("https://") {
                                 return .Some(val)
                             }
@@ -2279,15 +2316,10 @@ pub fn parse_itunes_image_url(rss_bytes: [u8]) -> Option<str> {
     }
 }
 
-fn upload_image_file(mut sh: ui.Window, path: str) -> Option<ui.ImageId> needs { MfAudio, ui.WindowHost } {
+fn upload_image_file(mut sh: ui.Window, path: str) -> Option<ui.ImageId> needs { std.sys.Fs, ui.WindowHost } {
     let size: u32 = 128u32
-    let rgba: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
-    let rc = provide { std.mem.Arena } {
-        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return .None }
-        let dst = rgba.items.slice_mut(0u64, 65536u64)
-        MfAudio.decode_image_rgba(c, mut dst, size, size)
-    }
-    if rc != 0i32 { return .None }
+    let raw = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    let .Some(rgba) = decode_image_pure_blood(raw.view_of(), size) else { return .None }
     let id = sh.upload_image(rgba.view_of(), size.to_u64(), size.to_u64())
     if id.is_none() { .None } else { .Some(id) }
 }
@@ -2336,80 +2368,146 @@ fn spawn_artwork_downloads(s: AppState) needs { std.sys.Fs, Shell32 } {
     }
 }
 
+fn cstr_buf_to_str(buf: [u8]) -> str {
+    let end: u64 = 0u64
+    while end < buf.len() && buf[end] != 0u8 {
+        end += 1u64
+    }
+    if end == 0u64 { return "" }
+    let decoded = std.text.from_utf8_slice(buf[0u64..end]) catch {
+        std.Malformed { .. } => return ""
+    }
+    decoded
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { MfAudio, Shell32 } {
-            MfAudio.init_cwd()
-            ensure_demo_audio()
-            let state = initial_state()
-            state.search_results = curated_discover()
-            load_saved_subscriptions(mut state)
-            load_cached_rss_episodes(mut state)
-            spawn_artwork_downloads(state)
-            let startup_pending: Vec<u64> = []
-            for i in 0u64..state.podcasts.len() {
-                let pid = state.podcasts[i].id
-                spawn_download(state.podcasts[i].feed_url, "feed_${pid}.xml")
-                startup_pending.push(pid)
-            }
-            state.pending_feed_ids = move startup_pending
-            state.refreshing_all = true
-            state.status_text = "Refreshing ${state.podcasts.len()} subscribed feeds..."
-            let code = provide { ui.WindowHost } {
-                let r = ui.app.Runner.open<ui.app.Main, Msg>()
-                defer r.close()
-                let opened = false
-                let clean = true
-                defer { if !clean { r.abort_turn() } }
-                while !r.should_exit() {
-                    clean = false
-                    r.sh.clear()
-                    r.sh.window(ui.app.MAIN, "BloodCast — Pure Blood UI", 1280.0, 780.0)
-                    r.reconcile_windows()
-                    if !opened {
-                        if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
-                        opened = true
-                    }
-                    let pump = r.begin_pre_shell()
-                    loop {
-                        match move pump {
-                            .Done => {
-                                if r.is_post_route() { break }
-                                if r.check_quit_after_step() { clean = true; return 0u8 }
-                                let qp = r.maybe_queue_quit()
-                                if !(qp is .Done) {
-                                    pump = move qp
-                                    continue
+            provide { ui.inbox.Inbox.Memory } {
+                MfAudio.init_cwd()
+                ensure_demo_audio()
+                let _art_cache = new_artwork_cache() catch {
+                    cache.Error.InvalidConfig => return 1u8
+                }
+                let state = initial_state()
+                state.search_results = curated_discover()
+                load_saved_subscriptions(mut state)
+                load_cached_rss_episodes(mut state)
+                spawn_artwork_downloads(state)
+                let startup_pending: Vec<u64> = []
+                for i in 0u64..state.podcasts.len() {
+                    let pid = state.podcasts[i].id
+                    spawn_download(state.podcasts[i].feed_url, "feed_${pid}.xml")
+                    startup_pending.push(pid)
+                }
+                state.pending_feed_ids = move startup_pending
+                state.refreshing_all = true
+                state.status_text = "Refreshing ${state.podcasts.len()} subscribed feeds..."
+                let code = provide { ui.WindowHost } {
+                    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+                    defer r.close()
+                    let opened = false
+                    let clean = true
+                    defer { if !clean { r.abort_turn() } }
+                    while !r.should_exit() {
+                        clean = false
+                        r.sh.clear()
+                        r.sh.window(ui.app.MAIN, "BloodCast — Pure Blood UI", 1280.0, 780.0)
+                        r.reconcile_windows()
+                        if !opened {
+                            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+                            opened = true
+                        }
+                        let pump = r.begin_pre_shell()
+                        loop {
+                            match move pump {
+                                .Done => {
+                                    if r.is_post_route() { break }
+                                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                                    let qp = r.maybe_queue_quit()
+                                    if !(qp is .Done) {
+                                        pump = move qp
+                                        continue
+                                    }
+                                    r.reconcile_wakes()
+                                    r.begin_post_route()
+                                    pump = r.poll_and_begin_route()
                                 }
-                                r.reconcile_wakes()
-                                r.begin_post_route()
-                                pump = r.poll_and_begin_route()
-                            }
-                            .Draw { slot } => {
-                                let leased = r.take_slot(slot)
-                                if move leased is .Some(lw) {
-                                    defer r.restore_slot(slot, move lw)
-                                    sync_artwork_images(mut state, mut lw.sh)
-                                    draw(state, mut lw.session.scene.draft)
+                                .Draw { slot } => {
+                                    let leased = r.take_slot(slot)
+                                    if move leased is .Some(lw) {
+                                        defer r.restore_slot(slot, move lw)
+                                        sync_artwork_images(mut state, mut lw.sh)
+                                        draw(state, mut lw.session.scene.draft)
+                                    }
+                                    pump = r.after_draw()
                                 }
-                                pump = r.after_draw()
-                            }
-                            .On { slot, msg } => {
-                                let sink = r.begin_on_any(slot)
-                                on_live(mut state, move msg, mut sink)
-                                pump = r.end_on_any(slot, move sink)
-                            }
-                            .ShellChange { .. } => {
-                                pump = .Done
+                                .On { slot, msg } => {
+                                    let sink = r.begin_on_any(slot)
+                                    let is_imp = msg is Msg.ImportOpml
+                                    let is_exp = msg is Msg.ExportOpml
+                                    if is_imp {
+                                        let pbuf: Vec<u8> = Vec.filled<u8>(1024u64, 0u8)
+                                        let pslice = pbuf.items.slice_mut(0u64, 1024u64)
+                                        let ok = MfAudio.pick_open_opml(mut pslice, 1024u32)
+                                        if ok != 0i32 {
+                                            let path = cstr_buf_to_str(pbuf.view_of())
+                                            if !path.is_empty() {
+                                                let opml_bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+                                                let entries = parse_opml_entries(opml_bytes.view_of())
+                                                let added: u64 = 0u64
+                                                for ei in 0u64..entries.len() {
+                                                    let (etitle, eurl) = entries[ei].clone()
+                                                    if !podcast_subscribed_url(state, eurl) {
+                                                        let nid = state.podcasts.len()
+                                                        state.podcasts.push(Podcast {
+                                                            id: nid,
+                                                            title: etitle,
+                                                            author: "OPML Import",
+                                                            category: "Imported",
+                                                            description: eurl.clone(),
+                                                            feed_url: eurl.clone(),
+                                                        })
+                                                        spawn_download(eurl, "feed_${nid}.xml")
+                                                        state.pending_feed_ids.push(nid)
+                                                        added += 1u64
+                                                    }
+                                                }
+                                                if added > 0u64 {
+                                                    save_subscriptions(state)
+                                                    state.status_text = "Imported $added feed(s) from OPML"
+                                                }
+                                            }
+                                        }
+                                    } else if is_exp {
+                                        let sbuf: Vec<u8> = Vec.filled<u8>(1024u64, 0u8)
+                                        let sslice = sbuf.items.slice_mut(0u64, 1024u64)
+                                        let ok = MfAudio.pick_save_opml(mut sslice, 1024u32)
+                                        if ok != 0i32 {
+                                            let path = cstr_buf_to_str(sbuf.view_of())
+                                            if !path.is_empty() {
+                                                let xml = build_opml_export(state.podcasts.view_of())
+                                                let _ = std.sys.write_text(path, xml) catch { std.sys.IoError { .. } => { state.status_text = "OPML export failed" } }
+                                                state.status_text = "Exported ${state.podcasts.len()} feeds to OPML"
+                                            }
+                                        }
+                                    } else {
+                                        on_live(mut state, move msg, mut sink)
+                                    }
+                                    pump = r.end_on_any(slot, move sink)
+                                }
+                                .ShellChange { .. } => {
+                                    pump = .Done
+                                }
                             }
                         }
+                        clean = true
                     }
-                    clean = true
+                    0u8
                 }
-                0u8
+                MfAudio.close()
+                code
             }
-            MfAudio.close()
-            code
         }
     }
 }
