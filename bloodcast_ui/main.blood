@@ -62,6 +62,7 @@ pub struct DiscoverResult {
     feed_url: str
     category: str
     artwork_url: str
+    image_id: ui.ImageId = ui.ImageId.none()
 }
 
 pub struct Podcast {
@@ -1485,7 +1486,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                     let res = s.search_results[i]
                     let subscribed = podcast_subscribed_url(s, res.feed_url)
                     v.row("dr_$i", ui.Box { style: dcard_st, w: .Fill, h: .Hug, gap: 14.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                        draw_artwork(mut v, "dr_art_$i", res.title, i + 10u64, 56.0, ui.ImageId.none())
+                        draw_artwork(mut v, "dr_art_$i", res.title, i + 10u64, 56.0, res.image_id)
                         v.col("dr_i_$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                             v.text("dr_t_$i", res.title, dtitle_st)
                             v.text("dr_a_$i", "${res.author}  •  ${res.category}", muted_st)
@@ -2097,6 +2098,7 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
         if s.selected_podcast_id is .Some(pid) {
             if find_podcast_index(s, pid) is .Some(pi) {
                 spawn_download(s.podcasts[pi].feed_url, "feed_${pid}.xml")
+                // Also copy artwork immediately if Discover item had artwork_url
                 s.pending_feed_ids.push(pid)
                 s.pending_poll_count = 0u64
                 s.status_text = "Fetching episodes for ${s.podcasts[pi].title}..."
@@ -2173,6 +2175,11 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
                         s.search_status = "No podcasts found — try another keyword or paste an RSS URL"
                     } else {
                         s.search_status = "Found ${parsed.len()} podcasts via iTunes directory"
+                        for di in 0u64..parsed.len() {
+                            if !parsed[di].artwork_url.is_empty() {
+                                spawn_download(parsed[di].artwork_url, "disc_${di}.img")
+                            }
+                        }
                         s.search_results = move parsed
                     }
                 } else if !s.timer_armed {
@@ -2197,6 +2204,13 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
                     let parsed = parse_rss_episodes(pid, rss_bytes.view_of(), start_id, 20u64)
                     if !parsed.is_empty() {
                         replace_podcast_episodes(mut s, pid, parsed)
+                        let art_path = "art_${pid}.img"
+                        let has_art = std.sys.Fs.exists(art_path) catch { std.sys.IoError { .. } => false }
+                        if !has_art {
+                            if parse_itunes_image_url(rss_bytes.view_of()) is .Some(aurl) {
+                                spawn_download(aurl, art_path)
+                            }
+                        }
                         refreshed_count += 1u64
                     } else if s.pending_poll_count < 20u64 {
                         still_pending.push(pid)
@@ -2292,6 +2306,16 @@ fn sync_artwork_images(mut s: AppState, mut sh: ui.Window) needs { MfAudio, std.
         if bytes.len() > 2048u64 {
             if upload_image_file(mut sh, art_path) is .Some(iid) {
                 s.podcasts[i].image_id = iid
+            }
+        }
+    }
+    for di in 0u64..s.search_results.len() {
+        if !s.search_results[di].image_id.is_none() { continue }
+        let dpath = "disc_${di}.img"
+        let dbytes = std.sys.Fs.read(dpath) catch { std.sys.IoError { .. } => [] }
+        if dbytes.len() > 2048u64 {
+            if upload_image_file(mut sh, dpath) is .Some(did) {
+                s.search_results[di].image_id = did
             }
         }
     }

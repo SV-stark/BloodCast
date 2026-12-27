@@ -13,6 +13,7 @@ bloodcast_ui/feed_*.xml
 bloodcast_ui/search_results.json
 bloodcast_ui/subscriptions.txt
 bloodcast_ui/art_*.img
+bloodcast_ui/disc_*.img
 bloodcast_ui/ep_*.mp3
 bloodcast_ui/bloodcast_demo.wav
 *.mp3
