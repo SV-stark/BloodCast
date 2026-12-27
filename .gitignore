@@ -1,5 +1,6 @@
 # Blood build & cache artifacts
 .blood/
+dist/
 bloodcast_ui/bloodcast_ui.exe
 bloodcast_ui/*.exe
 bloodcast_ui/*.obj

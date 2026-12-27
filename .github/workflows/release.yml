@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure LLVM/Clang is on PATH
+        run: |
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Install Blood 0.0.24
+        run: |
+          $script = Join-Path $env:RUNNER_TEMP "install_blood.ps1"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" -OutFile $script -UseBasicParsing
+          powershell -ExecutionPolicy Bypass -File $script
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build BloodCast UI executable
+        working-directory: bloodcast_ui
+        run: |
+          blood --version
+          blood pkg fetch
+          blood test
+          blood check
+          blood build -o bloodcast_ui.exe
+
+      - name: Build Inno Setup installer
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $fallback = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $fallback)) {
+              choco install innosetup -y --no-progress
+            }
+            $isccPath = $fallback
+          } else {
+            $isccPath = $iscc.Source
+          }
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          & $isccPath "/DMyAppVersion=$version" "installer\bloodcast.iss"
+          Get-ChildItem "dist" | Select-Object Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/BloodCast-Setup-*.exe
+            bloodcast_ui/bloodcast_ui.exe
