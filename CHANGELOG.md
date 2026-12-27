@@ -4,6 +4,14 @@ All notable changes to **BloodCast** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-27
+
+### Removed
+- Removed the Flutter Windows edition (`lib/`, `test/`, `windows/`, `pubspec.*`, and related config) so the repository contains only the pure **Blood UI** implementation.
+
+### Changed
+- Updated `README.md` and `.gitignore` for the Blood-only repository structure.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

@@ -1,12 +1,3 @@
-# Flutter / Dart
-.dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-.packages
-build/
-coverage/
-*.iml
-
 # Blood build & cache artifacts
 .blood/
 bloodcast_ui/bloodcast_ui.exe
