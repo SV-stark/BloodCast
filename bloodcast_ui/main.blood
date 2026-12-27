@@ -53,6 +53,7 @@ pub enum Msg {
     RunSearch,
     QuickTopic { topic: str },
     SubscribeResult { index: u64 },
+    RefreshAllFeeds,
 }
 
 pub struct DiscoverResult {
@@ -114,6 +115,9 @@ pub struct AppState {
     search_results: Vec<DiscoverResult> = []
     search_pending: bool = false
     search_status: str = "Search millions of free podcasts via iTunes (same directory as AntennaPod) or paste an RSS URL"
+    pending_feed_ids: Vec<u64> = []
+    pending_poll_count: u64 = 0u64
+    refreshing_all: bool = false
 }
 
 fn speed_value(idx: u64) -> f32 {
@@ -722,6 +726,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.SetSearchQuery { query } => s.search_query = move query
         Msg.QuickTopic { topic } => s.search_query = move topic
         Msg.RunSearch => ()
+        Msg.RefreshAllFeeds => ()
         Msg.SubscribeResult { index } => {
             if index < s.search_results.len() {
                 let item = s.search_results[index].clone()
@@ -1277,7 +1282,17 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                         }
                     }
                 } else {
-                    draw_header(mut v, "hdr_subs", "Subscriptions", "${s.podcasts.len()} subscribed podcasts")
+                    v.row("sub_hdr_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        draw_header(mut v, "hdr_subs", "Subscriptions", "${s.podcasts.len()} subscribed podcasts")
+                        ui.kit.button(
+                            mut v,
+                            "sub_rf_all",
+                            if s.refreshing_all { "Refreshing..." } else { "Refresh All" },
+                            ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.refreshing_all },
+                            .Dark,
+                            Msg.RefreshAllFeeds,
+                        )
+                    }
                     let pcard_st = v.style(ui.Style {
                         bg: .Some(c_card()),
                         hover_bg: .Some(c_elevated()),
@@ -1487,6 +1502,18 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                     v.row("set_sf", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
                         v.text("set_sf_l", "Skip forward interval", muted_st)
                         ui.kit.button(mut v, "set_sf_b", "+${s.skip_fwd_sec}s", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.CycleSkipForward)
+                    }
+                    ui.kit.divider_h(mut v, "sd4", .Dark)
+                    v.row("set_rf", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.text("set_rf_l", "Refresh episodes for all ${s.podcasts.len()} subscribed podcasts", muted_st)
+                        ui.kit.button(
+                            mut v,
+                            "set_rf_b",
+                            if s.refreshing_all { "Refreshing..." } else { "Refresh All" },
+                            ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: s.refreshing_all },
+                            .Dark,
+                            Msg.RefreshAllFeeds,
+                        )
                     }
                 }
             }
@@ -1797,6 +1824,80 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
     out
 }
 
+fn replace_podcast_episodes(mut s: AppState, pod_id: u64, parsed: Vec<Episode>) {
+    if parsed.is_empty() { return }
+    let next_eps: Vec<Episode> = []
+    for i in 0u64..s.episodes.len() {
+        let ep = s.episodes[i]
+        let is_old_rss = ep.podcast_id == pod_id && ep.id >= 100u64
+        if !is_old_rss {
+            next_eps.push(ep.clone())
+        }
+    }
+    for i in 0u64..parsed.len() {
+        next_eps.push(parsed[i].clone())
+    }
+    s.episodes = move next_eps
+}
+
+fn save_subscriptions(s: AppState) needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    for i in 0u64..s.podcasts.len() {
+        let p = s.podcasts[i]
+        if p.id >= 5u64 {
+            lines.push("${p.id}\t${p.title}\t${p.author}\t${p.category}\t${p.feed_url}")
+        }
+    }
+    let body = std.text.join(lines, "\n")
+    let _ = std.sys.write_text("subscriptions.txt", body) catch { std.sys.IoError { .. } => { return } }
+}
+
+fn load_saved_subscriptions(mut s: AppState) needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists("subscriptions.txt") catch { std.sys.IoError { .. } => false }
+    if !exists { return }
+    let text = std.sys.Fs.read_text("subscriptions.txt") catch {
+        std.sys.IoError { .. } => return
+        std.Malformed { .. } => return
+    }
+    let rows = text.lines()
+    for i in 0u64..rows.len() {
+        let line = rows[i].trim()
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        if cols.len() >= 5u64 {
+            let feed_url = cols[4u64].trim()
+            if feed_url.is_empty() || podcast_subscribed_url(s, feed_url) { continue }
+            let next_id = s.podcasts.len()
+            s.podcasts.push(Podcast {
+                id: next_id,
+                title: cols[1u64].clone(),
+                author: cols[2u64].clone(),
+                category: cols[3u64].clone(),
+                description: "Subscribed podcast.",
+                feed_url,
+            })
+        }
+    }
+}
+
+fn trigger_refresh_all(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { Shell32 } {
+    let pending: Vec<u64> = []
+    for i in 0u64..s.podcasts.len() {
+        let pid = s.podcasts[i].id
+        let feed_url = s.podcasts[i].feed_url.clone()
+        spawn_download(feed_url, "feed_${pid}.xml")
+        pending.push(pid)
+    }
+    s.pending_feed_ids = move pending
+    s.pending_poll_count = 0u64
+    s.refreshing_all = true
+    s.status_text = "Refreshing ${s.podcasts.len()} podcast feeds..."
+    if !s.timer_armed {
+        s.timer_armed = true
+        cmds.after(std.time.millis(1000i64), Msg.Tick)
+    }
+}
+
 fn load_cached_rss_episodes(mut s: AppState) needs { std.sys.Fs } {
     for p in 0u64..s.podcasts.len() {
         let pod_id = s.podcasts[p].id
@@ -1917,8 +2018,14 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
         Msg.SubscribeResult { .. } => true,
         _ => false,
     }
+    let is_refresh_all = match msg {
+        Msg.RefreshAllFeeds => true,
+        _ => false,
+    }
     on(mut s, move msg, mut cmds)
-    if is_search {
+    if is_refresh_all {
+        trigger_refresh_all(mut s, mut cmds)
+    } else if is_search {
         let q = s.search_query.trim()
         if q.starts_with("http://") || q.starts_with("https://") {
             let new_id = s.podcasts.len()
@@ -1930,10 +2037,17 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
                 description: q.clone(),
                 feed_url: q.clone(),
             })
+            save_subscriptions(s)
             spawn_download(q, "feed_${new_id}.xml")
+            s.pending_feed_ids.push(new_id)
+            s.pending_poll_count = 0u64
             s.selected_podcast_id = .Some(new_id)
             s.nav = .Subscriptions
-            s.search_status = "Subscribed to RSS feed"
+            s.status_text = "Subscribed — fetching episodes..."
+            if !s.timer_armed {
+                s.timer_armed = true
+                cmds.after(std.time.millis(1000i64), Msg.Tick)
+            }
         } else if !q.is_empty() {
             let encoded = q.replace(" ", "+")
             let api_url = "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=16&term=$encoded"
@@ -1946,9 +2060,17 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
             }
         }
     } else if is_sub {
+        save_subscriptions(s)
         if s.selected_podcast_id is .Some(pid) {
             if find_podcast_index(s, pid) is .Some(pi) {
                 spawn_download(s.podcasts[pi].feed_url, "feed_${pid}.xml")
+                s.pending_feed_ids.push(pid)
+                s.pending_poll_count = 0u64
+                s.status_text = "Fetching episodes for ${s.podcasts[pi].title}..."
+                if !s.timer_armed {
+                    s.timer_armed = true
+                    cmds.after(std.time.millis(1000i64), Msg.Tick)
+                }
             }
         }
     } else if is_play_toggle {
@@ -2029,6 +2151,38 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
                 cmds.after(std.time.millis(1000i64), Msg.Tick)
             }
         }
+        if !s.pending_feed_ids.is_empty() {
+            s.pending_poll_count += 1u64
+            let still_pending: Vec<u64> = []
+            let refreshed_count: u64 = 0u64
+            for i in 0u64..s.pending_feed_ids.len() {
+                let pid = s.pending_feed_ids[i]
+                let feed_path = "feed_${pid}.xml"
+                let rss_bytes = std.sys.Fs.read(feed_path) catch { std.sys.IoError { .. } => [] }
+                if rss_bytes.len() > 500u64 {
+                    let start_id = 100u64 + (pid * 100u64)
+                    let parsed = parse_rss_episodes(pid, rss_bytes.view_of(), start_id, 20u64)
+                    if !parsed.is_empty() {
+                        replace_podcast_episodes(mut s, pid, parsed)
+                        refreshed_count += 1u64
+                    } else if s.pending_poll_count < 20u64 {
+                        still_pending.push(pid)
+                    }
+                } else if s.pending_poll_count < 20u64 {
+                    still_pending.push(pid)
+                }
+            }
+            s.pending_feed_ids = move still_pending
+            if refreshed_count > 0u64 {
+                s.status_text = "Loaded fresh episodes (${s.episodes.len()} total)"
+            }
+            if s.pending_feed_ids.is_empty() {
+                s.refreshing_all = false
+            } else if !s.timer_armed {
+                s.timer_armed = true
+                cmds.after(std.time.millis(1000i64), Msg.Tick)
+            }
+        }
         if s.is_playing {
             MfAudio.apply_window_icon()
             let pos = MfAudio.position()
@@ -2050,7 +2204,17 @@ pub fn main() -> u8 {
             ensure_demo_audio()
             let state = initial_state()
             state.search_results = curated_discover()
+            load_saved_subscriptions(mut state)
             load_cached_rss_episodes(mut state)
+            let startup_pending: Vec<u64> = []
+            for i in 0u64..state.podcasts.len() {
+                let pid = state.podcasts[i].id
+                spawn_download(state.podcasts[i].feed_url, "feed_${pid}.xml")
+                startup_pending.push(pid)
+            }
+            state.pending_feed_ids = move startup_pending
+            state.refreshing_all = true
+            state.status_text = "Refreshing ${state.podcasts.len()} subscribed feeds..."
             let code = provide { ui.WindowHost } {
                 ui.app.run(
                     "BloodCast — Pure Blood UI",
