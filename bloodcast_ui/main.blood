@@ -810,7 +810,7 @@ fn draw_nav_item(mut v: ui.View<Msg>, key: str, label: str, badge: u64, active: 
     }
 }
 
-fn draw_episode_card(
+priv fn draw_episode_card(
     mut v: ui.View<Msg>,
     key: str,
     ep: Episode,
@@ -1417,7 +1417,13 @@ pub fn parse_first_enclosure_url(rss_bytes: [u8]) -> Option<str> {
     sc.push(chunk)
     sc.finish()
     loop {
-        let step = sc.next() catch { _ => return .None }
+        let step = sc.next() catch {
+            xml.Error.Malformed { .. } => return .None
+            xml.Error.Truncated { .. } => return .None
+            xml.Error.TooLarge { .. } => return .None
+            xml.Error.TooManyAttributes { .. } => return .None
+            xml.Error.WrongState { .. } => return .None
+        }
         match step {
             .Token { token } => {
                 if token.kind == .StartTag || token.kind == .EmptyTag {
@@ -1453,7 +1459,13 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
     let next_id: u64 = start_id
     loop {
         if out.len() >= max_count { break }
-        let step = sc.next() catch { _ => break }
+        let step = sc.next() catch {
+            xml.Error.Malformed { .. } => break
+            xml.Error.Truncated { .. } => break
+            xml.Error.TooLarge { .. } => break
+            xml.Error.TooManyAttributes { .. } => break
+            xml.Error.WrongState { .. } => break
+        }
         match step {
             .Token { token } => {
                 let buf = sc.buffer()
@@ -1484,7 +1496,7 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
                     }
                 } else if token.kind == .Text || token.kind == .Cdata {
                     if in_item && in_title && cur_title.is_empty() {
-                        let txt = std.text.from_utf8_slice(token.content(buf)) catch { _ => "" }
+                        let txt = std.text.from_utf8_slice(token.content(buf)) catch { std.Malformed { .. } => continue }
                         let trimmed = txt.trim()
                         if !trimmed.is_empty() { cur_title = trimmed }
                     }
@@ -1609,7 +1621,7 @@ fn ensure_demo_audio() needs { std.sys.Fs } {
     let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
     if exists { return }
     let wav = build_demo_wav() catch { audio.Error { .. } => return }
-    std.sys.Fs.write(path, wav) catch { std.sys.IoError { .. } => () }
+    let _ = std.sys.Fs.write(path, wav) catch { std.sys.IoError { .. } => { return } }
 }
 
 fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAudio, Shell32, std.sys.Fs } {
