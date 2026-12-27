@@ -7,14 +7,14 @@
 **Native Windows podcast player inspired by [AntennaPod](https://antennapod.org/) — built with [Blood](https://blood-lang.org/) UI & Windows Media Foundation.**
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-E11D48)
-![Blood](https://img.shields.io/badge/Blood-0.0.24-9F1239)
+![Blood](https://img.shields.io/badge/Blood-0.0.25-9F1239)
 ![License](https://img.shields.io/badge/license-MIT-F43F5E)
 
 </div>
 
 ---
 
-**BloodCast** is a lightweight, native GPU-rendered Windows podcast app (no Electron, no WebView, no Flutter) written in **Blood `0.0.24`** (`ui`, `ui.app`, `ui.kit`, `xml`, `audio`, `http`) with a minimal C shim (`mf_audio.c`) for real-time **Windows Media Foundation (`IMFMediaEngine`)** HTTPS streaming.
+**BloodCast** is a lightweight, native GPU-rendered Windows podcast app (no Electron, no WebView, no Flutter) written in **Blood `0.0.25`** (`ui`, `ui.app`, `ui.kit`, `xml`, `audio`, `http`) with a minimal C shim (`mf_audio.c`) for real-time **Windows Media Foundation (`IMFMediaEngine`)** HTTPS streaming.
 
 ## Features
 
@@ -35,7 +35,7 @@
 ## Requirements
 
 - **Windows 10 / 11 (x86-64)**
-- **Blood `0.0.24`**
+- **Blood `0.0.25`**
 - **Clang / LLVM** (`C:\Program Files\LLVM\bin`)
 - **Visual Studio 2022 Build Tools** (Windows SDK)
 
