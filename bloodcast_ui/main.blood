@@ -57,6 +57,12 @@ pub enum Msg {
     SetEpisodeQuery { query: str },
     ImportOpml,
     ExportOpml,
+    TogglePlayerScreen,
+    ClosePlayerScreen,
+    SetSleepMinutes { mins: u64 },
+    SetSleepEndOfEp,
+    SetCustomSpeedText { text: str },
+    ApplyCustomSpeed,
 }
 
 pub struct DiscoverResult {
@@ -93,6 +99,8 @@ pub struct Episode {
     size_mb: u64
     last_played_seq: u64
     audio_url: str = ""
+    artwork_url: str = ""
+    image_id: ui.ImageId = ui.ImageId.none()
 }
 
 pub struct AppState {
@@ -126,6 +134,11 @@ pub struct AppState {
     brand_image_id: ui.ImageId = ui.ImageId.none()
     artwork_checked: Vec<u64> = []
     episode_query: str = ""
+    show_player_screen: bool = false
+    sleep_remaining_sec: u64 = 0u64
+    sleep_end_of_ep: bool = false
+    custom_speed: f32 = 1.0
+    custom_speed_text: str = "1.0"
 }
 
 fn speed_value(idx: u64) -> f32 {
@@ -147,6 +160,48 @@ fn speed_label(idx: u64) -> str {
         3u64 => "1.5x",
         4u64 => "1.75x",
         _ => "2.0x",
+    }
+}
+
+fn effective_speed(s: AppState) -> f32 {
+    if s.custom_speed >= 0.25 && s.custom_speed <= 4.0 {
+        s.custom_speed
+    } else {
+        speed_value(s.speed_idx)
+    }
+}
+
+fn format_speed_label(spd: f32) -> str {
+    let hundredths = (spd * 100.0 + 0.5).to_u64()
+    let whole = hundredths / 100u64
+    let frac = hundredths % 100u64
+    if frac == 0u64 {
+        "${whole}.0x"
+    } else if frac % 10u64 == 0u64 {
+        let d = frac / 10u64
+        "${whole}.${d}x"
+    } else if frac < 10u64 {
+        "${whole}.0${frac}x"
+    } else {
+        "${whole}.${frac}x"
+    }
+}
+
+fn sleep_button_label(s: AppState) -> str {
+    if s.sleep_end_of_ep {
+        "Sleep: End"
+    } else if s.sleep_remaining_sec > 0u64 {
+        "Sleep: ${format_time(s.sleep_remaining_sec)}"
+    } else {
+        "Sleep: Off"
+    }
+}
+
+fn episode_image_id(s: AppState, ep: Episode) -> ui.ImageId {
+    if !ep.image_id.is_none() {
+        ep.image_id
+    } else {
+        podcast_image_id(s, ep.podcast_id)
     }
 }
 
@@ -842,8 +897,42 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
             }
         }
-        Msg.CycleSpeed => s.speed_idx = (s.speed_idx + 1u64) % 6u64
-        Msg.CycleSleep => s.sleep_idx = (s.sleep_idx + 1u64) % 4u64
+        Msg.CycleSpeed => {
+            s.speed_idx = (s.speed_idx + 1u64) % 6u64
+            let sp = speed_value(s.speed_idx)
+            s.custom_speed = sp
+            s.custom_speed_text = "${sp}"
+        }
+        Msg.CycleSleep => {
+            s.sleep_idx = (s.sleep_idx + 1u64) % 5u64
+            match s.sleep_idx {
+                1u64 => { s.sleep_remaining_sec = 900u64; s.sleep_end_of_ep = false }
+                2u64 => { s.sleep_remaining_sec = 1800u64; s.sleep_end_of_ep = false }
+                3u64 => { s.sleep_remaining_sec = 3600u64; s.sleep_end_of_ep = false }
+                4u64 => { s.sleep_remaining_sec = 0u64; s.sleep_end_of_ep = true }
+                _ => { s.sleep_remaining_sec = 0u64; s.sleep_end_of_ep = false }
+            }
+        }
+        Msg.SetSleepMinutes { mins } => {
+            s.sleep_end_of_ep = false
+            s.sleep_remaining_sec = mins * 60u64
+            s.sleep_idx = if mins == 0u64 { 0u64 } else { 1u64 }
+        }
+        Msg.SetSleepEndOfEp => {
+            s.sleep_remaining_sec = 0u64
+            s.sleep_end_of_ep = true
+            s.sleep_idx = 4u64
+        }
+        Msg.SetCustomSpeedText { text } => s.custom_speed_text = move text
+        Msg.ApplyCustomSpeed => {
+            let parsed = std.num.parse_f64(s.custom_speed_text.trim()) catch {
+                std.Malformed { .. } => s.custom_speed.to_f64()
+            }
+            let clamped = if parsed < 0.25 { 0.25 } else if parsed > 4.0 { 4.0 } else { parsed }
+            s.custom_speed = clamped.to_f32()
+        }
+        Msg.TogglePlayerScreen => s.show_player_screen = !s.show_player_screen
+        Msg.ClosePlayerScreen => s.show_player_screen = false
         Msg.ToggleSkipSilence => s.skip_silence = !s.skip_silence
         Msg.ToggleQueue { id } => {
             if queue_contains(s, id) {
@@ -931,6 +1020,16 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.Tick => {
             s.timer_armed = false
+            if s.is_playing && !s.sleep_end_of_ep && s.sleep_remaining_sec > 0u64 {
+                if s.sleep_remaining_sec <= 1u64 {
+                    s.sleep_remaining_sec = 0u64
+                    s.sleep_idx = 0u64
+                    s.is_playing = false
+                    s.status_text = "Sleep timer paused playback"
+                    return
+                }
+                s.sleep_remaining_sec -= 1u64
+            }
             if s.is_playing {
                 if s.current_id is .Some(id) {
                     if find_episode_index(s, id) is .Some(idx) {
@@ -948,7 +1047,12 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                             s.episodes[idx].position_sec = dur
                             s.episodes[idx].played = true
                             if s.remove_finished { queue_remove(mut s, id) }
-                            if s.auto_advance && !s.queue.is_empty() {
+                            if s.sleep_end_of_ep {
+                                s.sleep_end_of_ep = false
+                                s.sleep_idx = 0u64
+                                s.is_playing = false
+                                s.status_text = "Sleep timer ended at end of episode"
+                            } else if s.auto_advance && !s.queue.is_empty() {
                                 let next_id = s.queue[0u64]
                                 s.current_id = .Some(next_id)
                                 s.play_seq += 1u64
@@ -1071,15 +1175,18 @@ priv fn draw_episode_card(
     v.col(key, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         v.on_click(Msg.InspectEpisode { id: ep.id })
         v.row("${key}_top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            draw_artwork(mut v, "${key}_art", pod_name, ep.podcast_id, 52.0, ep_art_id)
-            v.col("${key}_info", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                v.row("${key}_meta_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    v.text("${key}_meta", meta_line, meta_st)
-                    if ep.downloaded { v.text("${key}_dl", "Offline", badge_ok) }
-                    if ep.played { v.text("${key}_pl", "Played", badge_ok) }
+            v.row("${key}_hit", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                v.on_click(Msg.InspectEpisode { id: ep.id })
+                draw_artwork(mut v, "${key}_art", pod_name, ep.podcast_id, 52.0, ep_art_id)
+                v.col("${key}_info", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.row("${key}_meta_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("${key}_meta", meta_line, meta_st)
+                        if ep.downloaded { v.text("${key}_dl", "Offline", badge_ok) }
+                        if ep.played { v.text("${key}_pl", "Played", badge_ok) }
+                    }
+                    v.text("${key}_t", ep.title, title_st)
+                    v.text("${key}_s", ep.summary, sum_st)
                 }
-                v.text("${key}_t", ep.title, title_st)
-                v.text("${key}_s", ep.summary, sum_st)
             }
             v.row("${key}_acts", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 if queue_pos is .Some(pos) {
@@ -1177,7 +1284,7 @@ fn draw_inspector(mut v: ui.View<Msg>, s: AppState, ep: Episode) {
         }
         ui.kit.divider_h(mut v, "insp_div", .Dark)
         v.row("insp_art_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-            draw_artwork(mut v, "insp_art", pod_name, ep.podcast_id, 96.0, podcast_image_id(s, ep.podcast_id))
+            draw_artwork(mut v, "insp_art", pod_name, ep.podcast_id, 96.0, episode_image_id(s, ep))
         }
         v.text("insp_pod", pod_name, lbl_st)
         v.text("insp_title", ep.title, title_st)
@@ -1248,7 +1355,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "in_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
-                            podcast_image_id(s, ep.podcast_id),
+                            episode_image_id(s, ep),
                             false,
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1275,7 +1382,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "q_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
-                            podcast_image_id(s, ep.podcast_id),
+                            episode_image_id(s, ep),
                             true,
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1404,7 +1511,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "ep_${ep.id}",
                             ep,
                             pname,
-                            podcast_image_id(s, ep.podcast_id),
+                            episode_image_id(s, ep),
                             queue_contains(s, ep.id),
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1424,7 +1531,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "dl_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
-                            podcast_image_id(s, ep.podcast_id),
+                            episode_image_id(s, ep),
                             queue_contains(s, ep.id),
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1446,7 +1553,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "hi_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
-                            podcast_image_id(s, ep.podcast_id),
+                            episode_image_id(s, ep),
                             queue_contains(s, ep.id),
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1567,6 +1674,22 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                         )
                     }
                     ui.kit.divider_h(mut v, "sd5", .Dark)
+                    v.row("set_cspd", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                        v.text("set_cspd_l", "Custom playback speed (0.25x - 4.0x)", muted_st)
+                        v.row("set_cspd_r", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            let cs_st = v.style(ui.Style {
+                                bg: .Some(c_elevated()),
+                                border: .Some(c_border()),
+                                border_w: 1.0,
+                                radius: 8.0,
+                                pad: insets_xy(8.0, 2.0),
+                                color: .Some(c_text()),
+                            })
+                            v.field("set_cspd_f", "1.0", s.custom_speed_text, ui.FieldSpec { w: .Fixed { pt: 76.0 }, h: .Fixed { pt: 32.0 }, style: cs_st }, { move t => Msg.SetCustomSpeedText { text: move t } })
+                            ui.kit.button(mut v, "set_cspd_b", "Apply", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, Msg.ApplyCustomSpeed)
+                        }
+                    }
+                    ui.kit.divider_h(mut v, "sd6", .Dark)
                     v.row("set_opml", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
                         v.text("set_opml_l", "OPML Backup (AntennaPod compatible)", muted_st)
                         v.row("set_opml_btns", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
@@ -1605,11 +1728,13 @@ fn draw_player_bar(mut v: ui.View<Msg>, s: AppState) {
     let pos_sec: u64 = 0u64
     let dur_sec: u64 = 0u64
     let cur_pod_id: u64 = 0u64
+    let cur_art_id: ui.ImageId = ui.ImageId.none()
     if s.current_id is .Some(id) {
         if find_episode_index(s, id) is .Some(idx) {
             now_title = s.episodes[idx].title.clone()
             now_pod = podcast_title(s, s.episodes[idx].podcast_id)
             cur_pod_id = s.episodes[idx].podcast_id
+            cur_art_id = episode_image_id(s, s.episodes[idx])
             pos_sec = s.episodes[idx].position_sec
             dur_sec = s.episodes[idx].duration_sec
         }
@@ -1618,7 +1743,8 @@ fn draw_player_bar(mut v: ui.View<Msg>, s: AppState) {
     v.col("player_bar", ui.Box { style: bar_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         v.row("pb_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 16.0 }) { mut v =>
             v.row("pb_left", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                draw_artwork(mut v, "pb_art", now_pod, cur_pod_id, 44.0, podcast_image_id(s, cur_pod_id))
+                v.on_click(Msg.TogglePlayerScreen)
+                draw_artwork(mut v, "pb_art", now_pod, cur_pod_id, 44.0, cur_art_id)
                 v.col("pb_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     v.text("pb_title", now_title, title_st)
                     v.text("pb_pod", "$now_pod  •  ${s.status_text}", sub_st)
@@ -1647,8 +1773,9 @@ fn draw_player_bar(mut v: ui.View<Msg>, s: AppState) {
                     .Dark,
                     Msg.ToggleSkipSilence,
                 )
-                ui.kit.button(mut v, "pb_spd", speed_label(s.speed_idx), ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.CycleSpeed)
-                ui.kit.button(mut v, "pb_slp", sleep_label(s.sleep_idx), ui.kit.ButtonStyle { kind: if s.sleep_idx > 0u64 { .Danger } else { .Ghost }, size: .Sm }, .Dark, Msg.CycleSleep)
+                ui.kit.button(mut v, "pb_spd", format_speed_label(effective_speed(s)), ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.CycleSpeed)
+                ui.kit.button(mut v, "pb_slp", sleep_button_label(s), ui.kit.ButtonStyle { kind: if s.sleep_remaining_sec > 0u64 || s.sleep_end_of_ep { .Danger } else { .Ghost }, size: .Sm }, .Dark, Msg.CycleSleep)
+                ui.kit.button(mut v, "pb_exp", if s.show_player_screen { "Close" } else { "Expand" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, Msg.TogglePlayerScreen)
             }
         }
         let max_dur = if dur_sec > 0u64 { dur_sec.to_f32() } else { 1.0 }
@@ -1667,6 +1794,138 @@ fn draw_player_bar(mut v: ui.View<Msg>, s: AppState) {
             .Dark,
             { val => Msg.SeekTo { sec: val.to_u64() } },
         )
+    }
+}
+
+priv fn draw_full_player(mut v: ui.View<Msg>, s: AppState) {
+    let bg_st = v.style(ui.Style { bg: .Some(c_bg()), pad: insets_all(28.0) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_card()),
+        border: .Some(c_border()),
+        border_w: 1.0,
+        radius: 16.0,
+        pad: insets_all(22.0),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(c_text()),
+        font: ui.Font { size_pt: 22.0, face: ui.FACE_BOLD, explicit_face: true },
+    })
+    let pod_st = v.style(ui.Style {
+        color: .Some(c_crimson_bright()),
+        font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true },
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(c_muted()),
+        font: ui.Font { size_pt: 12.5 },
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(c_text()),
+        font: ui.Font { size_pt: 13.0 },
+    })
+    let time_st = v.style(ui.Style {
+        color: .Some(c_muted()),
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true, tabular_digits: true },
+    })
+
+    let ep_title: str = "Nothing Playing"
+    let pod_name: str = "Select an episode"
+    let summary: str = ""
+    let pod_id: u64 = 0u64
+    let ep_id: u64 = 0u64
+    let art_id: ui.ImageId = ui.ImageId.none()
+    let pos_sec: u64 = 0u64
+    let dur_sec: u64 = 0u64
+    let fav = false
+    let dl = false
+    if s.current_id is .Some(id) {
+        if find_episode_index(s, id) is .Some(idx) {
+            let ep = s.episodes[idx]
+            ep_id = ep.id
+            pod_id = ep.podcast_id
+            ep_title = ep.title.clone()
+            pod_name = podcast_title(s, ep.podcast_id)
+            summary = ep.summary.clone()
+            art_id = episode_image_id(s, ep)
+            pos_sec = ep.position_sec
+            dur_sec = ep.duration_sec
+            fav = ep.favorite
+            dl = ep.downloaded
+        }
+    }
+    let rem_sec = if dur_sec > pos_sec { dur_sec - pos_sec } else { 0u64 }
+    let max_dur = if dur_sec > 0u64 { dur_sec.to_f32() } else { 1.0 }
+
+    v.scroll("fp_scroll", ui.Box { style: bg_st, w: .Fill, h: .Fill, gap: 18.0 }) { mut v =>
+        v.row("fp_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("fp_lbl", "NOW PLAYING", pod_st)
+            ui.kit.button(mut v, "fp_close", "Back to Library", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.ClosePlayerScreen)
+        }
+        v.row("fp_main", ui.Box { w: .Fill, h: .Hug, gap: 28.0, align: .Start }) { mut v =>
+            v.col("fp_left", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                draw_artwork(mut v, "fp_art", pod_name, pod_id, 220.0, art_id)
+                v.text("fp_pod", pod_name, pod_st)
+                v.text("fp_title", ep_title, title_st)
+                v.text("fp_stat", s.status_text, muted_st)
+                v.col("fp_scrub", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    ui.kit.slider(
+                        mut v,
+                        "fp_slider",
+                        "Seek",
+                        pos_sec.to_f32(),
+                        ui.kit.SliderSpec { min: 0.0, max: max_dur, step: 1.0, width: 440.0, disabled: dur_sec == 0u64 },
+                        .Dark,
+                        { val => Msg.SeekTo { sec: val.to_u64() } },
+                    )
+                    v.row("fp_times", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                        v.text("fp_pos", format_time(pos_sec), time_st)
+                        v.text("fp_rem", "-${format_time(rem_sec)}", time_st)
+                    }
+                }
+                v.row("fp_trans", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    ui.kit.button(mut v, "fp_back", "-${s.skip_back_sec}s", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Dark, Msg.SkipBack)
+                    ui.kit.button(mut v, "fp_play", if s.is_playing { "Pause" } else { "Play" }, ui.kit.ButtonStyle { kind: .Primary, size: .Lg }, .Dark, Msg.TogglePlay)
+                    ui.kit.button(mut v, "fp_fwd", "+${s.skip_fwd_sec}s", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Dark, Msg.SkipForward)
+                }
+                v.row("fp_acts", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    ui.kit.button(mut v, "fp_sil", if s.skip_silence { "Skip Silence: ON" } else { "Skip Silence" }, ui.kit.ButtonStyle { kind: if s.skip_silence { .Danger } else { .Ghost }, size: .Sm }, .Dark, Msg.ToggleSkipSilence)
+                    ui.kit.button(mut v, "fp_fav", if fav { "Fav*" } else { "Fav" }, ui.kit.ButtonStyle { kind: if fav { .Danger } else { .Ghost }, size: .Sm }, .Dark, Msg.ToggleFavorite { id: ep_id })
+                    ui.kit.button(mut v, "fp_dl", if dl { "Saved" } else { "DL" }, ui.kit.ButtonStyle { kind: if dl { .Secondary } else { .Ghost }, size: .Sm }, .Dark, Msg.ToggleDownload { id: ep_id })
+                }
+            }
+            v.col("fp_right", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                v.col("fp_spd_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    v.text("fp_spd_h", "PLAYBACK SPEED (${format_speed_label(effective_speed(s))})", muted_st)
+                    v.row("fp_spd_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        let cs_st = v.style(ui.Style {
+                            bg: .Some(c_elevated()),
+                            border: .Some(c_border()),
+                            border_w: 1.0,
+                            radius: 8.0,
+                            pad: insets_xy(8.0, 2.0),
+                            color: .Some(c_text()),
+                        })
+                        v.field("fp_spd_f", "1.0", s.custom_speed_text, ui.FieldSpec { w: .Fixed { pt: 90.0 }, h: .Fixed { pt: 34.0 }, style: cs_st }, { move t => Msg.SetCustomSpeedText { text: move t } })
+                        ui.kit.button(mut v, "fp_spd_apply", "Set Speed", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, Msg.ApplyCustomSpeed)
+                        ui.kit.button(mut v, "fp_spd_cyc", "Next Preset", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.CycleSpeed)
+                    }
+                }
+                v.col("fp_slp_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    v.text("fp_slp_h", "SLEEP TIMER (${sleep_button_label(s)})", muted_st)
+                    v.row("fp_slp_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        ui.kit.button(mut v, "sl_0", "Off", ui.kit.ButtonStyle { kind: if s.sleep_remaining_sec == 0u64 && !s.sleep_end_of_ep { .Primary } else { .Secondary }, size: .Sm }, .Dark, Msg.SetSleepMinutes { mins: 0u64 })
+                        ui.kit.button(mut v, "sl_15", "15m", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.SetSleepMinutes { mins: 15u64 })
+                        ui.kit.button(mut v, "sl_30", "30m", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.SetSleepMinutes { mins: 30u64 })
+                        ui.kit.button(mut v, "sl_45", "45m", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.SetSleepMinutes { mins: 45u64 })
+                        ui.kit.button(mut v, "sl_60", "60m", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.SetSleepMinutes { mins: 60u64 })
+                        ui.kit.button(mut v, "sl_end", "End of Ep", ui.kit.ButtonStyle { kind: if s.sleep_end_of_ep { .Danger } else { .Secondary }, size: .Sm }, .Dark, Msg.SetSleepEndOfEp)
+                    }
+                }
+                v.col("fp_sn_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("fp_sn_h", "SHOW NOTES", muted_st)
+                    v.text("fp_sn", if summary.is_empty() { "No show notes available." } else { summary }, body_st)
+                }
+            }
+        }
     }
 }
 
@@ -1717,10 +1976,14 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                 v.text("nav_s4", "  APP", sect_st)
                 draw_nav_item(mut v, "nav_set", "Settings", 0u64, s.nav == .Settings, .Settings)
             }
-            draw_main_content(mut v, s)
-            if s.inspected_id is .Some(id) {
-                if find_episode_index(s, id) is .Some(idx) {
-                    draw_inspector(mut v, s, s.episodes[idx])
+            if s.show_player_screen {
+                draw_full_player(mut v, s)
+            } else {
+                draw_main_content(mut v, s)
+                if s.inspected_id is .Some(id) {
+                    if find_episode_index(s, id) is .Some(idx) {
+                        draw_inspector(mut v, s, s.episodes[idx])
+                    }
                 }
             }
         }
@@ -1739,6 +2002,7 @@ extern service MfAudio {
     fn close() = "bc_mf_close";
     fn init_cwd() = "bc_init_cwd";
     fn apply_window_icon() = "bc_apply_window_icon";
+    fn poll_ready() -> i32 = "bc_mf_poll_ready";
     fn pick_open_opml(@ptr mut buf: [u8], cap: u32) -> i32 = "bc_pick_open_opml";
     fn pick_save_opml(@ptr mut buf: [u8], cap: u32) -> i32 = "bc_pick_save_opml";
 }
@@ -1812,6 +2076,7 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
     let in_title = false
     let cur_title: str = ""
     let cur_url: str = ""
+    let cur_art: str = ""
     let next_id: u64 = start_id
     loop {
         if out.len() >= max_count { break }
@@ -1831,6 +2096,7 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
                         in_title = false
                         cur_title = ""
                         cur_url = ""
+                        cur_art = ""
                     } else if in_item && token.named(buf, "title") {
                         in_title = true
                     } else if in_item && token.named(buf, "enclosure") {
@@ -1840,6 +2106,13 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
                                 cur_url = val
                             }
                         }
+                    } else if in_item && token.named(buf, "image") {
+                        if token.attr(buf, "href") is .Some(attr) {
+                            let val = clean_rss_text(attr.value(buf))
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                cur_art = val
+                            }
+                        }
                     }
                 } else if token.kind == .EmptyTag {
                     if in_item && token.named(buf, "enclosure") {
@@ -1847,6 +2120,13 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
                             let val = clean_rss_text(attr.value(buf))
                             if val.starts_with("http://") || val.starts_with("https://") {
                                 cur_url = val
+                            }
+                        }
+                    } else if in_item && token.named(buf, "image") {
+                        if token.attr(buf, "href") is .Some(attr) {
+                            let val = clean_rss_text(attr.value(buf))
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                cur_art = val
                             }
                         }
                     }
@@ -1876,6 +2156,7 @@ pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count
                                 size_mb: 25u64,
                                 last_played_seq: 0u64,
                                 audio_url: cur_url.clone(),
+                                artwork_url: cur_art.clone(),
                             })
                             next_id += 1u64
                         }
@@ -2074,6 +2355,7 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
     }
     let is_speed = match msg {
         Msg.CycleSpeed => true,
+        Msg.ApplyCustomSpeed => true,
         _ => false,
     }
     let is_tick = match msg {
@@ -2188,8 +2470,9 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
             }
         }
     } else if is_speed && s.is_playing {
-        MfAudio.set_speed(speed_value(s.speed_idx).to_f64())
+        MfAudio.set_speed(effective_speed(s).to_f64())
     } else if is_tick {
+        let _ = MfAudio.poll_ready()
         if s.search_pending {
             let ready = std.sys.Fs.exists("search_results.json") catch { std.sys.IoError { .. } => false }
             if ready {
@@ -2277,6 +2560,11 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
                     if dur > 1.0 { s.episodes[idx].duration_sec = dur.to_u64() }
                 }
             }
+        } else if !was_playing {
+            let _ = s.sleep_remaining_sec
+        } else {
+            // Sleep timer paused playback during on(...) -> pause real audio too!
+            MfAudio.pause()
         }
     }
 }
@@ -2325,10 +2613,12 @@ fn upload_image_file(mut sh: ui.Window, path: str) -> Option<ui.ImageId> needs {
 }
 
 fn sync_artwork_images(mut s: AppState, mut sh: ui.Window) needs { MfAudio, std.sys.Fs, ui.WindowHost } {
+    // Decode at most ONE image per frame so UI stays silky smooth!
     if s.brand_image_id.is_none() {
         if upload_image_file(mut sh, "bloodcast_icon.png") is .Some(bid) {
             s.brand_image_id = bid
         }
+        return
     }
     for i in 0u64..s.podcasts.len() {
         if !s.podcasts[i].image_id.is_none() { continue }
@@ -2338,6 +2628,7 @@ fn sync_artwork_images(mut s: AppState, mut sh: ui.Window) needs { MfAudio, std.
         if bytes.len() > 2048u64 {
             if upload_image_file(mut sh, art_path) is .Some(iid) {
                 s.podcasts[i].image_id = iid
+                return
             }
         }
     }
@@ -2348,6 +2639,20 @@ fn sync_artwork_images(mut s: AppState, mut sh: ui.Window) needs { MfAudio, std.
         if dbytes.len() > 2048u64 {
             if upload_image_file(mut sh, dpath) is .Some(did) {
                 s.search_results[di].image_id = did
+                return
+            }
+        }
+    }
+    // Decode unique per-episode artwork when available!
+    for ei in 0u64..s.episodes.len() {
+        if !s.episodes[ei].image_id.is_none() || s.episodes[ei].artwork_url.is_empty() { continue }
+        let eid = s.episodes[ei].id
+        let epath = "ep_art_${eid}.img"
+        let ebytes = std.sys.Fs.read(epath) catch { std.sys.IoError { .. } => [] }
+        if ebytes.len() > 2048u64 {
+            if upload_image_file(mut sh, epath) is .Some(eimg) {
+                s.episodes[ei].image_id = eimg
+                return
             }
         }
     }
@@ -2358,12 +2663,23 @@ fn spawn_artwork_downloads(s: AppState) needs { std.sys.Fs, Shell32 } {
         let pid = s.podcasts[i].id
         let art_path = "art_${pid}.img"
         let exists = std.sys.Fs.exists(art_path) catch { std.sys.IoError { .. } => false }
-        if exists { continue }
-        let rss_bytes = std.sys.Fs.read("feed_${pid}.xml") catch { std.sys.IoError { .. } => [] }
-        if rss_bytes.len() > 200u64 {
-            if parse_itunes_image_url(rss_bytes.view_of()) is .Some(url) {
-                spawn_download(url, art_path)
+        if !exists {
+            let rss_bytes = std.sys.Fs.read("feed_${pid}.xml") catch { std.sys.IoError { .. } => [] }
+            if rss_bytes.len() > 200u64 {
+                if parse_itunes_image_url(rss_bytes.view_of()) is .Some(url) {
+                    spawn_download(url, art_path)
+                }
             }
+        }
+    }
+    // Also fetch unique per-episode artwork when an episode specifies its own image URL
+    for ei in 0u64..s.episodes.len() {
+        let eurl = s.episodes[ei].artwork_url.clone()
+        if eurl.is_empty() { continue }
+        let epath = "ep_art_${s.episodes[ei].id}.img"
+        let eexists = std.sys.Fs.exists(epath) catch { std.sys.IoError { .. } => false }
+        if !eexists {
+            spawn_download(eurl, epath)
         }
     }
 }

@@ -165,6 +165,66 @@ static void bc_resolve_redirects(const WCHAR *in_url, WCHAR *out_url, DWORD out_
     WinHttpCloseHandle(hSession);
 }
 
+typedef struct BcResolveJob {
+    WCHAR url[4096];
+    double start_sec;
+    double speed;
+    volatile LONG done;
+    WCHAR resolved[4096];
+} BcResolveJob;
+
+static BcResolveJob *g_pending_job = NULL;
+static CRITICAL_SECTION g_job_cs;
+static BOOL g_job_cs_init = FALSE;
+
+static void bc_ensure_job_cs(void) {
+    if (!g_job_cs_init) {
+        InitializeCriticalSection(&g_job_cs);
+        g_job_cs_init = TRUE;
+    }
+}
+
+static int bc_start_source_now(const WCHAR *final_wurl, double start_sec, double speed) {
+    int er = bc_ensure_engine();
+    if (er != 0) return er;
+    BSTR bstr = SysAllocString(final_wurl);
+    if (bstr == NULL) return -4;
+    double spd = (speed >= 0.25 && speed <= 4.0) ? speed : 1.0;
+    IMFMediaEngine_SetAutoPlay(g_engine, TRUE);
+    HRESULT hr = IMFMediaEngine_SetSource(g_engine, bstr);
+    SysFreeString(bstr);
+    if (FAILED(hr)) return (int)hr;
+    IMFMediaEngine_Load(g_engine);
+    IMFMediaEngine_SetPlaybackRate(g_engine, spd);
+    if (start_sec > 0.0) {
+        IMFMediaEngine_SetCurrentTime(g_engine, start_sec);
+    }
+    hr = IMFMediaEngine_Play(g_engine);
+    return SUCCEEDED(hr) ? 0 : (int)hr;
+}
+
+static DWORD WINAPI bc_resolve_thread(LPVOID param) {
+    BcResolveJob *job = (BcResolveJob *)param;
+    bc_resolve_redirects(job->url, job->resolved, 4096);
+    InterlockedExchange(&job->done, 1);
+    return 0;
+}
+
+int bc_mf_poll_ready(void) {
+    if (!g_job_cs_init) return 0;
+    EnterCriticalSection(&g_job_cs);
+    BcResolveJob *job = g_pending_job;
+    if (job != NULL && InterlockedCompareExchange(&job->done, 1, 1) == 1) {
+        g_pending_job = NULL;
+        LeaveCriticalSection(&g_job_cs);
+        int rc = bc_start_source_now(job->resolved, job->start_sec, job->speed);
+        HeapFree(GetProcessHeap(), 0, job);
+        return rc == 0 ? 1 : -1;
+    }
+    LeaveCriticalSection(&g_job_cs);
+    return 0;
+}
+
 int bc_mf_play_url(const char *url, double start_sec, double speed) {
     if (url == NULL || url[0] == '\0') return -1;
     int er = bc_ensure_engine();
@@ -186,31 +246,37 @@ int bc_mf_play_url(const char *url, double start_sec, double speed) {
     if (wurl == NULL) return -3;
     MultiByteToWideChar(CP_UTF8, 0, src_url, -1, wurl, wlen);
 
-    WCHAR resolved[4096];
-    const WCHAR *final_wurl = wurl;
-    if (is_net) {
-        bc_resolve_redirects(wurl, resolved, 4096);
-        final_wurl = resolved;
+    if (!is_net) {
+        int rc = bc_start_source_now(wurl, start_sec, speed);
+        HeapFree(GetProcessHeap(), 0, wurl);
+        return rc;
     }
 
-    BSTR bstr = SysAllocString(final_wurl);
+    /* Non-blocking background redirect resolution so the UI thread never hangs! */
+    bc_ensure_job_cs();
+    BcResolveJob *job = (BcResolveJob *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(BcResolveJob));
+    if (job == NULL) {
+        HeapFree(GetProcessHeap(), 0, wurl);
+        return -5;
+    }
+    wcsncpy_s(job->url, 4096, wurl, _TRUNCATE);
+    wcsncpy_s(job->resolved, 4096, wurl, _TRUNCATE);
+    job->start_sec = start_sec;
+    job->speed = speed;
+    job->done = 0;
     HeapFree(GetProcessHeap(), 0, wurl);
-    if (bstr == NULL) return -4;
 
-    double spd = (speed >= 0.5 && speed <= 3.0) ? speed : 1.0;
+    EnterCriticalSection(&g_job_cs);
+    g_pending_job = job;
+    LeaveCriticalSection(&g_job_cs);
 
-    IMFMediaEngine_SetAutoPlay(g_engine, TRUE);
-    HRESULT hr = IMFMediaEngine_SetSource(g_engine, bstr);
-    SysFreeString(bstr);
-    if (FAILED(hr)) return (int)hr;
-
-    IMFMediaEngine_Load(g_engine);
-    IMFMediaEngine_SetPlaybackRate(g_engine, spd);
-    if (start_sec > 0.0) {
-        IMFMediaEngine_SetCurrentTime(g_engine, start_sec);
+    HANDLE th = CreateThread(NULL, 0, bc_resolve_thread, job, 0, NULL);
+    if (th != NULL) {
+        CloseHandle(th);
+    } else {
+        InterlockedExchange(&job->done, 1);
     }
-    hr = IMFMediaEngine_Play(g_engine);
-    return SUCCEEDED(hr) ? 0 : (int)hr;
+    return 0;
 }
 
 void bc_mf_pause(void) {
@@ -232,7 +298,7 @@ void bc_mf_seek(double sec) {
 }
 
 void bc_mf_set_speed(double speed) {
-    if (g_engine != NULL && speed >= 0.5 && speed <= 3.0) {
+    if (g_engine != NULL && speed >= 0.25 && speed <= 4.0) {
         IMFMediaEngine_SetPlaybackRate(g_engine, speed);
     }
 }

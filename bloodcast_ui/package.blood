@@ -38,6 +38,7 @@ Package {
             "bc_mf_position",
             "bc_mf_duration",
             "bc_mf_close",
+            "bc_mf_poll_ready",
             "bc_init_cwd",
             "bc_apply_window_icon",
             "bc_pick_open_opml",
