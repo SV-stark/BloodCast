@@ -26,11 +26,12 @@ Package {
             "bc_mf_close",
             "bc_init_cwd",
             "bc_apply_window_icon",
+            "bc_decode_image_rgba",
             "ShellExecuteA",
         ]
         windows: Link {
             c_sources: ["mf_audio.c"]
-            libs: ["mfplat", "mfuuid", "ole32", "oleaut32", "winhttp", "shell32"]
+            libs: ["mfplat", "mfuuid", "ole32", "oleaut32", "winhttp", "shell32", "windowscodecs"]
         }
     }
 }

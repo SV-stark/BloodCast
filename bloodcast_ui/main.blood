@@ -71,6 +71,7 @@ pub struct Podcast {
     category: str
     description: str
     feed_url: str
+    image_id: ui.ImageId = ui.ImageId.none()
 }
 
 pub struct Episode {
@@ -118,6 +119,8 @@ pub struct AppState {
     pending_feed_ids: Vec<u64> = []
     pending_poll_count: u64 = 0u64
     refreshing_all: bool = false
+    brand_image_id: ui.ImageId = ui.ImageId.none()
+    artwork_checked: Vec<u64> = []
 }
 
 fn speed_value(idx: u64) -> f32 {
@@ -623,8 +626,24 @@ fn artwork_bg(pod_id: u64) -> ui.Color {
     }
 }
 
-priv fn draw_artwork(mut v: ui.View<Msg>, key: str, title: str, pod_id: u64, size: f32) {
+fn podcast_image_id(s: AppState, podcast_id: u64) -> ui.ImageId {
+    if find_podcast_index(s, podcast_id) is .Some(i) {
+        s.podcasts[i].image_id
+    } else {
+        ui.ImageId.none()
+    }
+}
+
+priv fn draw_artwork(mut v: ui.View<Msg>, key: str, title: str, pod_id: u64, size: f32, image_id: ui.ImageId) {
     let rad = if size >= 80.0 { 14.0 } else { 10.0 }
+    if !image_id.is_none() {
+        let img_st = v.style(ui.Style {
+            radius: rad,
+            clip_children: true,
+        })
+        v.image_styled(key, ui.Size { w: size, h: size }, image_id, img_st)
+        return
+    }
     let font_sz = if size >= 80.0 { 26.0 } else if size >= 56.0 { 18.0 } else { 14.0 }
     let tile_st = v.style(ui.Style {
         bg: .Some(artwork_bg(pod_id)),
@@ -1003,6 +1022,7 @@ priv fn draw_episode_card(
     key: str,
     ep: Episode,
     pod_name: str,
+    ep_art_id: ui.ImageId,
     in_queue: bool,
     is_current: bool,
     is_playing: bool,
@@ -1043,7 +1063,7 @@ priv fn draw_episode_card(
     v.col(key, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         v.on_click(Msg.InspectEpisode { id: ep.id })
         v.row("${key}_top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            draw_artwork(mut v, "${key}_art", pod_name, ep.podcast_id, 52.0)
+            draw_artwork(mut v, "${key}_art", pod_name, ep.podcast_id, 52.0, ep_art_id)
             v.col("${key}_info", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                 v.row("${key}_meta_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     v.text("${key}_meta", meta_line, meta_st)
@@ -1149,7 +1169,7 @@ fn draw_inspector(mut v: ui.View<Msg>, s: AppState, ep: Episode) {
         }
         ui.kit.divider_h(mut v, "insp_div", .Dark)
         v.row("insp_art_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-            draw_artwork(mut v, "insp_art", pod_name, ep.podcast_id, 96.0)
+            draw_artwork(mut v, "insp_art", pod_name, ep.podcast_id, 96.0, podcast_image_id(s, ep.podcast_id))
         }
         v.text("insp_pod", pod_name, lbl_st)
         v.text("insp_title", ep.title, title_st)
@@ -1220,6 +1240,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "in_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
+                            podcast_image_id(s, ep.podcast_id),
                             false,
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1246,6 +1267,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "q_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
+                            podcast_image_id(s, ep.podcast_id),
                             true,
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1272,6 +1294,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                                     "pe_${ep.id}",
                                     ep,
                                     pod.title,
+                                    pod.image_id,
                                     queue_contains(s, ep.id),
                                     s.current_id == .Some(ep.id),
                                     s.current_id == .Some(ep.id) && s.is_playing,
@@ -1319,7 +1342,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                         let unread = podcast_unread(s, pod.id)
                         v.row("sub_${pod.id}", ui.Box { style: pcard_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 14.0 }) { mut v =>
                             v.on_click(Msg.FilterPodcast { podcast_id: pod.id })
-                            draw_artwork(mut v, "sub_art_${pod.id}", pod.title, pod.id, 62.0)
+                            draw_artwork(mut v, "sub_art_${pod.id}", pod.title, pod.id, 62.0, pod.image_id)
                             v.col("sub_i_${pod.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                                 v.text("sub_t_${pod.id}", pod.title, ptitle_st)
                                 v.text("sub_a_${pod.id}", "${pod.author}  •  ${pod.category}", muted_st)
@@ -1356,6 +1379,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "ep_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
+                            podcast_image_id(s, ep.podcast_id),
                             queue_contains(s, ep.id),
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1375,6 +1399,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "dl_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
+                            podcast_image_id(s, ep.podcast_id),
                             queue_contains(s, ep.id),
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1396,6 +1421,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                             "hi_${ep.id}",
                             ep,
                             podcast_title(s, ep.podcast_id),
+                            podcast_image_id(s, ep.podcast_id),
                             queue_contains(s, ep.id),
                             s.current_id == .Some(ep.id),
                             s.current_id == .Some(ep.id) && s.is_playing,
@@ -1459,7 +1485,7 @@ fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
                     let res = s.search_results[i]
                     let subscribed = podcast_subscribed_url(s, res.feed_url)
                     v.row("dr_$i", ui.Box { style: dcard_st, w: .Fill, h: .Hug, gap: 14.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                        draw_artwork(mut v, "dr_art_$i", res.title, i + 10u64, 56.0)
+                        draw_artwork(mut v, "dr_art_$i", res.title, i + 10u64, 56.0, ui.ImageId.none())
                         v.col("dr_i_$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                             v.text("dr_t_$i", res.title, dtitle_st)
                             v.text("dr_a_$i", "${res.author}  •  ${res.category}", muted_st)
@@ -1559,7 +1585,7 @@ fn draw_player_bar(mut v: ui.View<Msg>, s: AppState) {
     v.col("player_bar", ui.Box { style: bar_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         v.row("pb_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 16.0 }) { mut v =>
             v.row("pb_left", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                draw_artwork(mut v, "pb_art", now_pod, cur_pod_id, 44.0)
+                draw_artwork(mut v, "pb_art", now_pod, cur_pod_id, 44.0, podcast_image_id(s, cur_pod_id))
                 v.col("pb_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     v.text("pb_title", now_title, title_st)
                     v.text("pb_pod", "$now_pod  •  ${s.status_text}", sub_st)
@@ -1635,9 +1661,15 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
         v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("sidebar", ui.Box { style: side_st, w: .Fixed { pt: 224.0 }, h: .Fill, gap: 4.0 }) { mut v =>
-                v.col("brand", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: insets_xy(10.0, 4.0) }) { mut v =>
-                    v.text("brand_t", "BloodCast", brand_st)
-                    v.text("brand_sub", "BLOOD UI EDITION", brand_tag_st)
+                v.row("brand", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: insets_xy(10.0, 4.0), align: .Center }) { mut v =>
+                    if !s.brand_image_id.is_none() {
+                        let logo_st = v.style(ui.Style { radius: 8.0, clip_children: true })
+                        v.image_styled("brand_logo", ui.Size { w: 34.0, h: 34.0 }, s.brand_image_id, logo_st)
+                    }
+                    v.col("brand_txt", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("brand_t", "BloodCast", brand_st)
+                        v.text("brand_sub", "BLOOD UI EDITION", brand_tag_st)
+                    }
                 }
                 v.text("nav_s1", "  LISTEN", sect_st)
                 draw_nav_item(mut v, "nav_inbox", "Inbox", inbox_count(s), s.nav == .Inbox, .Inbox)
@@ -1674,6 +1706,7 @@ extern service MfAudio {
     fn close() = "bc_mf_close";
     fn init_cwd() = "bc_init_cwd";
     fn apply_window_icon() = "bc_apply_window_icon";
+    fn decode_image_rgba(path: std.ffi.CStr, @ptr mut out: [u8], w: u32, h: u32) -> i32 = "bc_decode_image_rgba";
 }
 
 extern service Shell32 {
@@ -2197,6 +2230,88 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MfAud
     }
 }
 
+/// Extracts the real `<itunes:image href="...">` podcast cover URL from RSS 2.0 XML using `pkg/xml`.
+pub fn parse_itunes_image_url(rss_bytes: [u8]) -> Option<str> {
+    let limit = if rss_bytes.len() > 65536u64 { 65536u64 } else { rss_bytes.len() }
+    let chunk = rss_bytes[0u64..limit]
+    let sc = xml.Scanner.new()
+    sc.push(chunk)
+    sc.finish()
+    loop {
+        let step = sc.next() catch {
+            xml.Error.Malformed { .. } => return .None
+            xml.Error.Truncated { .. } => return .None
+            xml.Error.TooLarge { .. } => return .None
+            xml.Error.TooManyAttributes { .. } => return .None
+            xml.Error.WrongState { .. } => return .None
+        }
+        match step {
+            .Token { token } => {
+                if token.kind == .StartTag || token.kind == .EmptyTag {
+                    let buf = sc.buffer()
+                    if token.named(buf, "image") {
+                        if token.attr(buf, "href") is .Some(attr) {
+                            let val = attr.value(buf).replace("&amp;", "&")
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                return .Some(val)
+                            }
+                        }
+                    }
+                }
+            }
+            .NeedMore => return .None
+            .Eof => return .None
+        }
+    }
+}
+
+fn upload_image_file(mut sh: ui.Window, path: str) -> Option<ui.ImageId> needs { MfAudio, ui.WindowHost } {
+    let size: u32 = 128u32
+    let rgba: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+    let rc = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return .None }
+        let dst = rgba.items.slice_mut(0u64, 65536u64)
+        MfAudio.decode_image_rgba(c, mut dst, size, size)
+    }
+    if rc != 0i32 { return .None }
+    let id = sh.upload_image(rgba.view_of(), size.to_u64(), size.to_u64())
+    if id.is_none() { .None } else { .Some(id) }
+}
+
+fn sync_artwork_images(mut s: AppState, mut sh: ui.Window) needs { MfAudio, std.sys.Fs, ui.WindowHost } {
+    if s.brand_image_id.is_none() {
+        if upload_image_file(mut sh, "bloodcast_icon.png") is .Some(bid) {
+            s.brand_image_id = bid
+        }
+    }
+    for i in 0u64..s.podcasts.len() {
+        if !s.podcasts[i].image_id.is_none() { continue }
+        let pid = s.podcasts[i].id
+        let art_path = "art_${pid}.img"
+        let bytes = std.sys.Fs.read(art_path) catch { std.sys.IoError { .. } => [] }
+        if bytes.len() > 2048u64 {
+            if upload_image_file(mut sh, art_path) is .Some(iid) {
+                s.podcasts[i].image_id = iid
+            }
+        }
+    }
+}
+
+fn spawn_artwork_downloads(s: AppState) needs { std.sys.Fs, Shell32 } {
+    for i in 0u64..s.podcasts.len() {
+        let pid = s.podcasts[i].id
+        let art_path = "art_${pid}.img"
+        let exists = std.sys.Fs.exists(art_path) catch { std.sys.IoError { .. } => false }
+        if exists { continue }
+        let rss_bytes = std.sys.Fs.read("feed_${pid}.xml") catch { std.sys.IoError { .. } => [] }
+        if rss_bytes.len() > 200u64 {
+            if parse_itunes_image_url(rss_bytes.view_of()) is .Some(url) {
+                spawn_download(url, art_path)
+            }
+        }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { MfAudio, Shell32 } {
@@ -2206,6 +2321,7 @@ pub fn main() -> u8 {
             state.search_results = curated_discover()
             load_saved_subscriptions(mut state)
             load_cached_rss_episodes(mut state)
+            spawn_artwork_downloads(state)
             let startup_pending: Vec<u64> = []
             for i in 0u64..state.podcasts.len() {
                 let pid = state.podcasts[i].id
@@ -2216,14 +2332,57 @@ pub fn main() -> u8 {
             state.refreshing_all = true
             state.status_text = "Refreshing ${state.podcasts.len()} subscribed feeds..."
             let code = provide { ui.WindowHost } {
-                ui.app.run(
-                    "BloodCast — Pure Blood UI",
-                    1280.0,
-                    780.0,
-                    move state,
-                    draw,
-                    { mut s, move msg, mut cmds => on_live(mut s, move msg, mut cmds) },
-                )
+                let r = ui.app.Runner.open<ui.app.Main, Msg>()
+                defer r.close()
+                let opened = false
+                let clean = true
+                defer { if !clean { r.abort_turn() } }
+                while !r.should_exit() {
+                    clean = false
+                    r.sh.clear()
+                    r.sh.window(ui.app.MAIN, "BloodCast — Pure Blood UI", 1280.0, 780.0)
+                    r.reconcile_windows()
+                    if !opened {
+                        if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+                        opened = true
+                    }
+                    let pump = r.begin_pre_shell()
+                    loop {
+                        match move pump {
+                            .Done => {
+                                if r.is_post_route() { break }
+                                if r.check_quit_after_step() { clean = true; return 0u8 }
+                                let qp = r.maybe_queue_quit()
+                                if !(qp is .Done) {
+                                    pump = move qp
+                                    continue
+                                }
+                                r.reconcile_wakes()
+                                r.begin_post_route()
+                                pump = r.poll_and_begin_route()
+                            }
+                            .Draw { slot } => {
+                                let leased = r.take_slot(slot)
+                                if move leased is .Some(lw) {
+                                    defer r.restore_slot(slot, move lw)
+                                    sync_artwork_images(mut state, mut lw.sh)
+                                    draw(state, mut lw.session.scene.draft)
+                                }
+                                pump = r.after_draw()
+                            }
+                            .On { slot, msg } => {
+                                let sink = r.begin_on_any(slot)
+                                on_live(mut state, move msg, mut sink)
+                                pump = r.end_on_any(slot, move sink)
+                            }
+                            .ShellChange { .. } => {
+                                pump = .Done
+                            }
+                        }
+                    }
+                    clean = true
+                }
+                0u8
             }
             MfAudio.close()
             code
