@@ -4,6 +4,23 @@ All notable changes to **BloodCast** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- **Pure Blood `image` Artwork Decoder**: Replaced Windows-only WIC `bc_decode_image_rgba` in `mf_audio.c` with pure Blood `pkg/image` decoding and square resizing (`decode_image_pure_blood`).
+- **Fuzzy Episode Search (`pkg/fuzzy`)**: Live scored fuzzy filtering inside the **Episodes** tab (`ep_q`).
+- **Embedded LSM Key-Value Storage (`pkg/kv`)**: Replaced `subscriptions.txt` with linear, compile-time-closed `kv.KvDb` storage (`bloodcast_db/`).
+- **Bounded Artwork LRU Cache (`pkg/cache`)**: Added `cache.Cache` (`max_entries: 64`, LRU policy) helper.
+- **HTML Entity Decoding (`pkg/html`) & Timezone Helper (`pkg/time`)**: Replaced manual `.replace("&amp;", "&")` with `html.decode_entities` across RSS/OPML parsing and added `format_utc_pubdate`.
+- **OPML Import & Export (Settings)**: AntennaPod-compatible `.opml` parser/exporter (`pkg/xml`) using native Win32 file open/save dialogs (`comdlg32` `GetOpenFileNameA` / `GetSaveFileNameA`).
+- **`ui.inbox` Layer**: Wired `ui.inbox.Inbox.Memory` into `main()`.
+- **Native Blood `0.0.25` Windows PE Icon & Metadata**: Added `windows: Windows { icon: "bloodcast.ico", product: "BloodCast", ... }` to `package.blood` to embed the icon and `VERSIONINFO` directly into `bloodcast_ui.exe`.
+- **GitHub Pages Site (`docs/index.html`)**: Landing page inspired by `blood-lang.org` with interactive UI preview, code showcase, package table, and release links.
+
+### Fixed
+- Swapped `ui.desktop` file dialogs to Win32 `comdlg32` after upstream Blood `0.0.25` `ui.desktop/win/desktop_win.c` failed MSVC x86 linking (`__asm__`).
+- Resolved all `blood lint` warnings across `integrations.blood` and `main.blood` (**0 lint findings**, **10/10 tests passing**).
+
 ## [0.2.2] - 2026-12-27
 
 ### Added
