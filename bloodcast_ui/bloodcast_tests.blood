@@ -1,0 +1,234 @@
+namespace bloodcast_ui
+
+test "clean_rss_text decodes HTML entities" {
+    assert clean_rss_text("Tom &amp; Jerry &quot;Live&quot;") == "Tom & Jerry \"Live\""
+}
+
+test "fuzzy_match_episode matches titles and podcasts" {
+    assert fuzzy_match_episode("gsw", "Ghost in the Switch", "Darknet Diaries")
+    assert fuzzy_match_episode("radio", "Deep Ocean", "Radiolab")
+    assert !fuzzy_match_episode("zzzzz", "Ghost in the Switch", "Darknet Diaries")
+}
+
+test "build_itunes_search_url percent-encodes query" {
+    let url = build_itunes_search_url("tech & science")
+    assert url.contains("tech%20%26%20science")
+    assert url.starts_with("https://itunes.apple.com/search?")
+}
+
+test "detect_enclosure_mime detects audio types" {
+    assert detect_enclosure_mime("https://cdn.example.com/ep1.mp3?token=abc") == "audio/mpeg"
+    assert detect_enclosure_mime("https://cdn.example.com/ep2.flac") == "audio/flac"
+}
+
+test "parse_itunes_json decodes typed std.json payload" {
+    let payload = "{\"results\":[{\"collectionName\":\"Rust Radio\",\"artistName\":\"Host\",\"feedUrl\":\"https://example.com/rss.xml\",\"primaryGenreName\":\"Technology\",\"artworkUrl600\":\"https://example.com/art.jpg\"}]}"
+    let parsed = parse_itunes_json(payload)
+    assert parsed.len() == 1
+    assert parsed[0].title == "Rust Radio"
+    assert parsed[0].feed_url == "https://example.com/rss.xml"
+}
+
+test "is_flac_bytes identifies fLaC header" {
+    let good = std.bytes.of_str("fLaC\x00\x00\x00")
+    let bad = std.bytes.of_str("ID3\x04\x00\x00")
+    assert is_flac_bytes(good.view_of())
+    assert !is_flac_bytes(bad.view_of())
+}
+
+test "maybe_gunzip_rss passes through plain XML bytes" {
+    let xml = std.bytes.of_str("<rss><channel></channel></rss>")
+    let out = maybe_gunzip_rss(xml.view_of())
+    assert out.len() == xml.len()
+}
+
+test "build_opml_export and parse_opml_entries round-trip" {
+    let pods: Vec<Podcast> = [
+        Podcast {
+            id: 0,
+            title: "Show & One",
+            author: "Host",
+            category: "Tech",
+            description: "",
+            feed_url: "https://example.com/feed.xml?a=1&b=2",
+        },
+    ]
+    let xml = build_opml_export(pods.view_of())
+    let parsed = parse_opml_entries(std.bytes.of_str(xml).view_of())
+    assert parsed.len() == 1
+    let (title, url) = parsed[0].clone()
+    assert title == "Show & One"
+    assert url == "https://example.com/feed.xml?a=1&b=2"
+}
+
+test "seek_to clamps position to episode duration" {
+    let s = initial_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.SeekTo { sec: 120 }, mut cmds)
+    assert s.episodes[0].position_sec == 120
+    let dur = s.episodes[0].duration_sec
+    on(mut s, Msg.SeekTo { sec: dur + 999 }, mut cmds)
+    assert s.episodes[0].position_sec == dur
+}
+
+test "parse_first_enclosure_url extracts and unescapes RSS MP3 url" {
+    let xml = "<rss><channel><item><title>Ep 1</title><enclosure url=\"https://example.com/ep1.mp3?a=1&amp;b=2\" length=\"100\" type=\"audio/mpeg\"/></item></channel></rss>"
+    let got = parse_first_enclosure_url(std.bytes.of_str(xml).view_of())
+    assert got == .Some("https://example.com/ep1.mp3?a=1&b=2")
+}
+
+test "build_demo_wav creates valid RIFF WAVE bytes" {
+    let wav = build_demo_wav()?
+    assert wav.len() > 1000
+    assert wav[0] == 'R'
+    assert wav[1] == 'I'
+    assert wav[2] == 'F'
+    assert wav[3] == 'F'
+}
+
+test "format_time formats mm:ss and hh:mm:ss" {
+    assert format_time(65) == "1:05"
+    assert format_time(3723) == "1:02:03"
+}
+
+test "queue reorder and toggle" {
+    let s = initial_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.MoveQueueDown { pos: 0 }, mut cmds)
+    assert s.queue[0] == 2
+    assert s.queue[1] == 0
+    on(mut s, Msg.ToggleQueue { id: 1 }, mut cmds)
+    assert queue_contains(s, 1)
+}
+
+test "tick advances playback and skips forward" {
+    let s = initial_state()
+    let cmds = ui.Cmds.new<Msg>()
+    let start = s.episodes[0].position_sec
+    on(mut s, Msg.SkipForward, mut cmds)
+    assert s.episodes[0].position_sec == start + 30
+    on(mut s, Msg.PlayEpisode { id: 0 }, mut cmds)
+    assert s.is_playing
+    let before_tick = s.episodes[0].position_sec
+    on(mut s, Msg.Tick, mut cmds)
+    assert s.episodes[0].position_sec == before_tick + 1
+}
+
+test "skip silence toggles and trims pauses" {
+    let s = initial_state()
+    let cmds = ui.Cmds.new<Msg>()
+    assert !s.skip_silence
+    on(mut s, Msg.ToggleSkipSilence, mut cmds)
+    assert s.skip_silence
+    s.episodes[0].position_sec = 4
+    on(mut s, Msg.PlayEpisode { id: 0 }, mut cmds)
+    on(mut s, Msg.Tick, mut cmds)
+    assert s.episodes[0].position_sec == 6
+    assert s.silence_skipped_sec == 1
+}
+
+test "sleep timer pauses playback when remaining reaches zero" {
+    let s = initial_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayEpisode { id: 0 }, mut cmds)
+    s.sleep_remaining_sec = 1
+    on(mut s, Msg.Tick, mut cmds)
+    assert !s.is_playing
+    assert s.sleep_remaining_sec == 0
+}
+
+test "verify property: seek_to always stays within episode duration" {
+    let proof = verify.check(verify.TrialOptions { trials: 50, name: "seek_clamps" }, { mut tape =>
+        let sec = tape.draw<u64>()
+        let s = initial_state()
+        let cmds = ui.Cmds.new<Msg>()
+        let dur = s.episodes[0].duration_sec
+        on(mut s, Msg.SeekTo { sec }, mut cmds)
+        s.episodes[0].position_sec <= dur
+    })
+    proof.assert_ok()
+}
+
+test "verify property: queue reorder preserves length" {
+    let proof = verify.check(verify.TrialOptions { trials: 50, name: "queue_reorder_len" }, { mut tape =>
+        let pos = tape.draw<u64>() % 5
+        let go_up = tape.draw<bool>()
+        let s = initial_state()
+        let cmds = ui.Cmds.new<Msg>()
+        let before = s.queue.len()
+        if go_up {
+            on(mut s, Msg.MoveQueueUp { pos }, mut cmds)
+        } else {
+            on(mut s, Msg.MoveQueueDown { pos }, mut cmds)
+        }
+        s.queue.len() == before
+    })
+    proof.assert_ok()
+}
+
+test "verify property: parse_rss_episodes never exceeds max_count" {
+    let proof = verify.check(verify.TrialOptions { trials: 30, name: "rss_max_count" }, { mut tape =>
+        let cap = (tape.draw<u64>() % 4) + 1
+        let xml = "<rss><channel><item><title>A</title><enclosure url=\"https://e.com/1.mp3\"/></item><item><title>B</title><enclosure url=\"https://e.com/2.mp3\"/></item><item><title>C</title><enclosure url=\"https://e.com/3.mp3\"/></item></channel></rss>"
+        let eps = parse_rss_episodes(0, std.bytes.of_str(xml).view_of(), 100, cap)
+        eps.len() <= cap
+    })
+    proof.assert_ok()
+}
+
+test "strip_html_tags removes markup and decodes entities" {
+    assert strip_html_tags("<p>Hello &amp; <b>world</b>!</p>") == "Hello & world !"
+}
+
+test "parse_itunes_duration handles HH:MM:SS, MM:SS, and raw seconds" {
+    assert parse_itunes_duration("01:02:03") == 3723
+    assert parse_itunes_duration("12:30") == 750
+    assert parse_itunes_duration("90") == 90
+}
+
+test "extract_timestamps finds clickable show-note timestamps" {
+    let stamps = extract_timestamps("Intro at 01:15, deep dive (12:30), wrap 1:02:00.")
+    assert stamps.len() == 3
+    let (_, s0) = stamps[0]
+    let (_, s1) = stamps[1]
+    let (_, s2) = stamps[2]
+    assert s0 == 75
+    assert s1 == 750
+    assert s2 == 3720
+}
+
+test "play_next, mute, volume clamp, unsubscribe, and theme cycle" {
+    let s = initial_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayNext { id: 5 }, mut cmds)
+    assert s.queue[0] == 5
+    on(mut s, Msg.SetVolume { vol: 1.8 }, mut cmds)
+    assert s.volume == 1.0
+    on(mut s, Msg.ToggleMute, mut cmds)
+    assert s.muted
+    assert effective_volume(s) == 0.0
+    on(mut s, Msg.CycleTheme, mut cmds)
+    assert s.theme == .Light
+    let before_pods = s.podcasts.len()
+    on(mut s, Msg.UnsubscribePodcast { podcast_id: 4 }, mut cmds)
+    assert s.podcasts.len() == before_pods - 1
+}
+
+test "bulk actions archive inbox and mark all played" {
+    let s = initial_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.ArchiveAllInbox, mut cmds)
+    assert inbox_count(s) == 0
+    on(mut s, Msg.MarkAllPlayed { podcast_id: .None }, mut cmds)
+    assert s.episodes[0].played
+}
+
+test "parse_rss_episodes extracts description, duration, and pubDate" {
+    let xml = "<rss><channel><item><title>Deep Dive</title><description>&lt;p&gt;Notes at 05:10 &amp; more&lt;/p&gt;</description><pubDate>Mon, 23 Dec 2026 12:00:00 GMT</pubDate><itunes:duration>45:00</itunes:duration><enclosure url=\"https://e.com/ep.mp3\" length=\"20971520\" type=\"audio/mpeg\"/></item></channel></rss>"
+    let eps = parse_rss_episodes(0, std.bytes.of_str(xml).view_of(), 100, 5)
+    assert eps.len() == 1
+    assert eps[0].duration_sec == 2700
+    assert eps[0].pub_date == "23 Dec 2026"
+    assert eps[0].size_mb == 20
+    assert eps[0].summary.contains("05:10")
+}

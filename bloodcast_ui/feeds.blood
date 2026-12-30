@@ -1,0 +1,522 @@
+namespace bloodcast_ui
+
+@derive(std.Json)
+priv struct ItunesTrack {
+    pub collectionName: str = ""
+    pub artistName: str = ""
+    pub feedUrl: str = ""
+    pub primaryGenreName: str = ""
+    pub artworkUrl600: str = ""
+}
+
+@derive(std.Json)
+priv struct ItunesSearchResponse {
+    pub results: Vec<ItunesTrack> = []
+}
+
+/// Decodes HTML entities (`&amp;`, `&lt;`, `&quot;`, `&#8217;`, etc.) using `pkg/html`.
+pub fn clean_rss_text(raw: str) -> str {
+    html.decode_entities(raw)
+}
+
+/// Strips HTML tags from RSS `<description>` / `<content:encoded>` show notes and decodes entities.
+pub fn strip_html_tags(raw: str) -> str {
+    let out: str = ""
+    let in_tag = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '<' {
+            in_tag = true
+        } else if b == '>' {
+            in_tag = false
+            out.push(" ")
+        } else if !in_tag {
+            if raw.is_char_boundary(i) {
+                let d = std.text.decode_char(raw, i)
+                let next = i + d.len
+                if next <= raw.len() {
+                    out.push(raw[i..next])
+                }
+            }
+        }
+    }
+    let decoded = clean_rss_text(out)
+    let trimmed = decoded.replace("\r", " ").replace("\n", " ").trim()
+    let collapsed = trimmed.replace("   ", " ").replace("  ", " ")
+    if collapsed.len() > 600 {
+        let cut = collapsed.floor_char_boundary(600)
+        collapsed[0..cut].clone()
+    } else {
+        collapsed
+    }
+}
+
+/// Parses an `<itunes:duration>` string (`HH:MM:SS`, `MM:SS`, or seconds) into total seconds.
+pub fn parse_itunes_duration(raw: str) -> u64 {
+    let t = raw.trim()
+    if t.is_empty() { return 0 }
+    let parts = t.split(":")
+    if parts.len() == 1 {
+        return std.num.parse_u64(parts[0].trim()) catch { _ => 0 }
+    } else if parts.len() == 2 {
+        let m = std.num.parse_u64(parts[0].trim()) catch { _ => 0 }
+        let s = std.num.parse_u64(parts[1].trim()) catch { _ => 0 }
+        return m * 60 + s
+    } else if parts.len() >= 3 {
+        let h = std.num.parse_u64(parts[0].trim()) catch { _ => 0 }
+        let m = std.num.parse_u64(parts[1].trim()) catch { _ => 0 }
+        let s = std.num.parse_u64(parts[2].trim()) catch { _ => 0 }
+        return h * 3600 + m * 60 + s
+    }
+    0
+}
+
+/// Extracts clickable `(label, seconds)` timestamps (`MM:SS` or `HH:MM:SS`) from show notes.
+pub fn extract_timestamps(text: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let tokens = text.split(" ")
+    for raw_tok in tokens {
+        let t = raw_tok.trim()
+            .replace("(", "")
+            .replace(")", "")
+            .replace("[", "")
+            .replace("]", "")
+            .replace(",", "")
+            .replace(".", "")
+        if !t.contains(":") { continue }
+        let parts = t.split(":")
+        if parts.len() != 2 && parts.len() != 3 { continue }
+        let all_digits = true
+        for p in parts {
+            if p.is_empty() || p.len() > 2 {
+                all_digits = false
+                break
+            }
+            for bi in 0..p.len() {
+                let c = p.byte(bi)
+                if c < '0' || c > '9' {
+                    all_digits = false
+                    break
+                }
+            }
+        }
+        if !all_digits { continue }
+        let sec = parse_itunes_duration(t)
+        if sec > 0 && sec < 43200 {
+            let dup = false
+            for (_, esec) in out {
+                if esec == sec { dup = true; break }
+            }
+            if !dup {
+                out.push((t, sec))
+                if out.len() >= 8 { break }
+            }
+        }
+    }
+    out
+}
+
+/// Shortens RFC-2822 RSS `<pubDate>` strings into compact readable dates.
+pub fn format_utc_pubdate(raw_date: str) -> str {
+    let _tz = time.TimeZone.fixed(0, "UTC")
+    let t = raw_date.trim()
+    if t.is_empty() { return "UTC" }
+    // e.g. "Mon, 23 Dec 2026 12:00:00 GMT" -> "23 Dec 2026"
+    let comma = t.find(",") catch { NotFound { .. } => 0 }
+    let after = if comma > 0 && comma + 1 < t.len() { t[comma + 1..t.len()].trim() } else { t }
+    let parts = after.split(" ")
+    if parts.len() >= 3 && parts[2].len() == 4 {
+        return "${parts[0]} ${parts[1]} ${parts[2]}"
+    }
+    t
+}
+
+/// Instant scored fuzzy match across an episode title and podcast name using `pkg/fuzzy`.
+pub fn fuzzy_match_episode(query: str, title: str, pod_name: str) -> bool {
+    let q = query.trim()
+    if q.is_empty() { return true }
+    let m = fuzzy.Matcher.new(.Smart)
+    let needle = std.bytes.of_str(q)
+    let hay_title = std.bytes.of_str(title)
+    if m.score_only(needle.view_of(), hay_title.view_of()).is_some() {
+        return true
+    }
+    let hay_pod = std.bytes.of_str(pod_name)
+    m.score_only(needle.view_of(), hay_pod.view_of()).is_some()
+}
+
+/// Builds a properly percent-encoded iTunes Search API URL via `std.url.encode_component`.
+pub fn build_itunes_search_url(query: str) -> str {
+    let out: str = "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=16&term="
+    std.url.encode_component(mut out, query.trim())
+    out
+}
+
+/// Extracts the host portion of an HTTP(S) URL for per-host pooling and rate limiting.
+pub fn url_host_key(url: str) -> str {
+    let after_scheme = if url.starts_with("https://") {
+        url[8..url.len()]
+    } else if url.starts_with("http://") {
+        url[7..url.len()]
+    } else {
+        return "local"
+    }
+    let slash = after_scheme.find("/") catch { NotFound { .. } => after_scheme.len() }
+    let host = after_scheme[0..slash].clone()
+    if host.is_empty() { "unknown" } else { host }
+}
+
+/// Detects MIME type for a podcast enclosure URL using `std.mime.from_path`.
+pub fn detect_enclosure_mime(url: str) -> str {
+    let qmark = url.find("?") catch { NotFound { .. } => url.len() }
+    let clean = url[0..qmark]
+    std.mime.from_path(clean) ?? "audio/mpeg"
+}
+
+/// Detects MIME type from raw bytes and fallback path via `std.mime`.
+pub fn detect_media_mime(bytes: [u8], path: str) -> str {
+    let sniffed = std.mime.sniff(bytes)
+    if sniffed != "application/octet-stream" {
+        return sniffed
+    }
+    std.mime.from_path(path) ?? sniffed
+}
+
+/// Checks if raw bytes begin with the lossless FLAC stream marker (`fLaC`).
+pub fn is_flac_bytes(bytes: [u8]) -> bool {
+    bytes.len() >= 4
+        && bytes[0] == 'f'
+        && bytes[1] == 'L'
+        && bytes[2] == 'a'
+        && bytes[3] == 'C'
+}
+
+/// Validates a FLAC `dfla` / stream header via `pkg/flac` and returns a short format label.
+pub fn flac_format_summary(bytes: [u8]) -> Option<str> {
+    if !is_flac_bytes(bytes) || bytes.len() < 42 { return .None }
+    let _dec = flac.Decoder.from_dfla(bytes[0..42]) catch {
+        _ => return .None
+    }
+    .Some("FLAC Lossless")
+}
+
+/// Transparently decompresses gzipped RSS XML responses (magic `0x1F 0x8B`) via `std.compress.gzip`.
+pub fn maybe_gunzip_rss(raw: [u8]) -> Vec<u8> {
+    if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
+        let out = std.compress.gzip.decompress(raw, 8_388_608) catch {
+            _ => return raw.to_vec()
+        }
+        return out
+    }
+    raw.to_vec()
+}
+
+/// Parses iTunes Search API JSON into `DiscoverResult` records using typed `std.json.decode`.
+pub fn parse_itunes_json(raw: str) -> Vec<DiscoverResult> {
+    let resp = std.json.decode<ItunesSearchResponse>(raw) catch {
+        std.json.Bad { .. } => return []
+    }
+    let out: Vec<DiscoverResult> = []
+    for item in resp.results {
+        if item.feedUrl.is_empty() { continue }
+        out.push(DiscoverResult {
+            title: if item.collectionName.is_empty() { "Untitled Podcast" } else { item.collectionName.clone() },
+            author: item.artistName.clone(),
+            feed_url: item.feedUrl.clone(),
+            category: item.primaryGenreName.clone(),
+            artwork_url: item.artworkUrl600.clone(),
+        })
+        if out.len() >= 16 { break }
+    }
+    out
+}
+
+/// Extracts the first `<enclosure url="...">` audio URL from RSS 2.0 XML via `pkg/xml`.
+pub fn parse_first_enclosure_url(rss_bytes: [u8]) -> Option<str> {
+    let data = maybe_gunzip_rss(rss_bytes)
+    let limit = if data.len() > 131072 { 131072 } else { data.len() }
+    let sc = xml.Scanner.new()
+    sc.push(data[0..limit])
+    sc.finish()
+    loop {
+        let step = sc.next() catch {
+            xml.Error.Malformed { .. } => return .None
+            xml.Error.Truncated { .. } => return .None
+            xml.Error.TooLarge { .. } => return .None
+            xml.Error.TooManyAttributes { .. } => return .None
+            xml.Error.WrongState { .. } => return .None
+        }
+        match step {
+            .Token { token } => {
+                if token.kind == .StartTag || token.kind == .EmptyTag {
+                    let buf = sc.buffer()
+                    if token.named(buf, "enclosure") {
+                        if token.attr(buf, "url") is .Some(attr) {
+                            let val = clean_rss_text(attr.value(buf))
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                return .Some(val)
+                            }
+                        }
+                    }
+                }
+            }
+            .NeedMore => return .None
+            .Eof => return .None
+        }
+    }
+}
+
+/// Extracts the first `<itunes:image href="...">` podcast cover URL from RSS 2.0 XML via `pkg/xml`.
+pub fn parse_itunes_image_url(rss_bytes: [u8]) -> Option<str> {
+    let data = maybe_gunzip_rss(rss_bytes)
+    let limit = if data.len() > 65536 { 65536 } else { data.len() }
+    let sc = xml.Scanner.new()
+    sc.push(data[0..limit])
+    sc.finish()
+    loop {
+        let step = sc.next() catch {
+            xml.Error.Malformed { .. } => return .None
+            xml.Error.Truncated { .. } => return .None
+            xml.Error.TooLarge { .. } => return .None
+            xml.Error.TooManyAttributes { .. } => return .None
+            xml.Error.WrongState { .. } => return .None
+        }
+        match step {
+            .Token { token } => {
+                if token.kind == .StartTag || token.kind == .EmptyTag {
+                    let buf = sc.buffer()
+                    if token.named(buf, "image") {
+                        if token.attr(buf, "href") is .Some(attr) {
+                            let val = clean_rss_text(attr.value(buf))
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                return .Some(val)
+                            }
+                        }
+                    }
+                }
+            }
+            .NeedMore => return .None
+            .Eof => return .None
+        }
+    }
+}
+
+/// Parses up to `max_count` real `<item>` episodes with show notes, durations, pubDates, and size estimates.
+pub fn parse_rss_episodes(pod_id: u64, rss_bytes: [u8], start_id: u64, max_count: u64) -> Vec<Episode> {
+    let data = maybe_gunzip_rss(rss_bytes)
+    let limit = if data.len() > 524288 { 524288 } else { data.len() }
+    let sc = xml.Scanner.new()
+    sc.push(data[0..limit])
+    sc.finish()
+    let out: Vec<Episode> = []
+    let in_item = false
+    let in_title = false
+    let in_desc = false
+    let in_pubdate = false
+    let in_duration = false
+    let cur_title: str = ""
+    let cur_desc: str = ""
+    let cur_pubdate: str = ""
+    let cur_dur: u64 = 0
+    let cur_size_mb: u64 = 25
+    let cur_url: str = ""
+    let cur_art: str = ""
+    let next_id = start_id
+    loop {
+        if out.len() >= max_count { break }
+        let step = sc.next() catch {
+            xml.Error.Malformed { .. } => break
+            xml.Error.Truncated { .. } => break
+            xml.Error.TooLarge { .. } => break
+            xml.Error.TooManyAttributes { .. } => break
+            xml.Error.WrongState { .. } => break
+        }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                if token.kind == .StartTag {
+                    if token.named(buf, "item") {
+                        in_item = true
+                        in_title = false
+                        in_desc = false
+                        in_pubdate = false
+                        in_duration = false
+                        cur_title = ""
+                        cur_desc = ""
+                        cur_pubdate = ""
+                        cur_dur = 0
+                        cur_size_mb = 25
+                        cur_url = ""
+                        cur_art = ""
+                    } else if in_item && token.named(buf, "title") {
+                        in_title = true
+                    } else if in_item && (token.named(buf, "description") || token.named(buf, "encoded") || token.named(buf, "summary")) {
+                        in_desc = true
+                    } else if in_item && token.named(buf, "pubDate") {
+                        in_pubdate = true
+                    } else if in_item && token.named(buf, "duration") {
+                        in_duration = true
+                    } else if in_item && token.named(buf, "enclosure") {
+                        if token.attr(buf, "url") is .Some(attr) {
+                            let val = clean_rss_text(attr.value(buf))
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                cur_url = val
+                            }
+                        }
+                        if token.attr(buf, "length") is .Some(lattr) {
+                            let bytes_len = std.num.parse_u64(lattr.value(buf).trim()) catch { _ => 0 }
+                            if bytes_len > 1_000_000 { cur_size_mb = bytes_len / 1_048_576 }
+                        }
+                    } else if in_item && token.named(buf, "image") {
+                        if token.attr(buf, "href") is .Some(attr) {
+                            let val = clean_rss_text(attr.value(buf))
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                cur_art = val
+                            }
+                        }
+                    }
+                } else if token.kind == .EmptyTag {
+                    if in_item && token.named(buf, "enclosure") {
+                        if token.attr(buf, "url") is .Some(attr) {
+                            let val = clean_rss_text(attr.value(buf))
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                cur_url = val
+                            }
+                        }
+                        if token.attr(buf, "length") is .Some(lattr) {
+                            let bytes_len = std.num.parse_u64(lattr.value(buf).trim()) catch { _ => 0 }
+                            if bytes_len > 1_000_000 { cur_size_mb = bytes_len / 1_048_576 }
+                        }
+                    } else if in_item && token.named(buf, "image") {
+                        if token.attr(buf, "href") is .Some(attr) {
+                            let val = clean_rss_text(attr.value(buf))
+                            if val.starts_with("http://") || val.starts_with("https://") {
+                                cur_art = val
+                            }
+                        }
+                    }
+                } else if token.kind == .Text || token.kind == .Cdata {
+                    if in_item {
+                        let txt = std.text.from_utf8_slice(token.content(buf)) catch { std.Malformed { .. } => continue }
+                        let trimmed = txt.trim()
+                        if trimmed.is_empty() { continue }
+                        if in_title && cur_title.is_empty() {
+                            cur_title = clean_rss_text(trimmed)
+                        } else if in_desc && cur_desc.is_empty() {
+                            cur_desc = strip_html_tags(trimmed)
+                        } else if in_pubdate && cur_pubdate.is_empty() {
+                            cur_pubdate = format_utc_pubdate(trimmed)
+                        } else if in_duration && cur_dur == 0 {
+                            cur_dur = parse_itunes_duration(trimmed)
+                        }
+                    }
+                } else if token.kind == .EndTag {
+                    if token.named(buf, "title") {
+                        in_title = false
+                    } else if token.named(buf, "description") || token.named(buf, "encoded") || token.named(buf, "summary") {
+                        in_desc = false
+                    } else if token.named(buf, "pubDate") {
+                        in_pubdate = false
+                    } else if token.named(buf, "duration") {
+                        in_duration = false
+                    } else if token.named(buf, "item") {
+                        if in_item && !cur_title.is_empty() && !cur_url.is_empty() {
+                            let mime = detect_enclosure_mime(cur_url)
+                            let summary = if !cur_desc.is_empty() {
+                                cur_desc.clone()
+                            } else {
+                                "Live stream ($mime) from podcast RSS enclosure."
+                            }
+                            out.push(Episode {
+                                id: next_id,
+                                podcast_id: pod_id,
+                                title: cur_title.clone(),
+                                pub_date: if cur_pubdate.is_empty() { "RSS Feed" } else { cur_pubdate.clone() },
+                                summary,
+                                duration_sec: if cur_dur > 0 { cur_dur } else { 1800 },
+                                position_sec: 0,
+                                played: false,
+                                in_inbox: true,
+                                favorite: false,
+                                downloaded: false,
+                                size_mb: cur_size_mb,
+                                last_played_seq: 0,
+                                audio_url: cur_url.clone(),
+                                artwork_url: cur_art.clone(),
+                            })
+                            next_id += 1
+                        }
+                        in_item = false
+                        in_title = false
+                        in_desc = false
+                        in_pubdate = false
+                        in_duration = false
+                    }
+                }
+            }
+            .NeedMore => break
+            .Eof => break
+        }
+    }
+    out
+}
+
+/// Generates an AntennaPod-compatible OPML 2.0 XML export string.
+pub fn build_opml_export(podcasts: [Podcast]) -> str {
+    let lines: Vec<str> = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<opml version=\"2.0\">",
+        "  <head><title>BloodCast Subscriptions</title></head>",
+        "  <body>",
+    ]
+    for p in podcasts {
+        let t = html.escape_attr(p.title)
+        let u = html.escape_attr(p.feed_url)
+        lines.push("    <outline type=\"rss\" text=\"$t\" title=\"$t\" xmlUrl=\"$u\"/>")
+    }
+    lines.push("  </body>")
+    lines.push("</opml>")
+    std.text.join(lines, "\n")
+}
+
+/// Parses `(title, feed_url)` pairs from an AntennaPod / podcast OPML XML file via `pkg/xml`.
+pub fn parse_opml_entries(xml_bytes: [u8]) -> Vec<(str, str)> {
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+    let out: Vec<(str, str)> = []
+    loop {
+        let step = sc.next() catch {
+            xml.Error.Malformed { .. } => break
+            xml.Error.Truncated { .. } => break
+            xml.Error.TooLarge { .. } => break
+            xml.Error.TooManyAttributes { .. } => break
+            xml.Error.WrongState { .. } => break
+        }
+        match step {
+            .Token { token } => {
+                if token.kind == .StartTag || token.kind == .EmptyTag {
+                    let buf = sc.buffer()
+                    if token.named(buf, "outline") {
+                        if token.attr(buf, "xmlUrl") is .Some(ua) {
+                            let url = html.decode_entities(ua.value(buf)).trim()
+                            if url.starts_with("http://") || url.starts_with("https://") {
+                                let title = if token.attr(buf, "title") is .Some(ta) {
+                                    html.decode_entities(ta.value(buf)).trim()
+                                } else if token.attr(buf, "text") is .Some(tx) {
+                                    html.decode_entities(tx.value(buf)).trim()
+                                } else {
+                                    url.clone()
+                                }
+                                out.push((title, url))
+                            }
+                        }
+                    }
+                }
+            }
+            .NeedMore => break
+            .Eof => break
+        }
+    }
+    out
+}

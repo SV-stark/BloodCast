@@ -1,6 +1,6 @@
 Package {
     name: "bloodcast_ui"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "bloodcast_ui.main"
     windows: Windows {
         icon: "bloodcast.ico"
@@ -12,21 +12,29 @@ Package {
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "xml", source: .Blood }
         Dep { name: "audio", source: .Blood, caps: [.Fs] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
         Dep { name: "html", source: .Blood }
         Dep { name: "fuzzy", source: .Blood }
         Dep { name: "cache", source: .Blood }
         Dep { name: "kv", source: .Blood, caps: [.Fs] }
-        Dep { name: "ui.inbox", source: .Blood }
         Dep { name: "time", source: .Blood, caps: [.Fs] }
+        Dep { name: "ratelimit", source: .Blood }
+        Dep { name: "pool", source: .Blood }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "flac", source: .Blood }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
         symbols: [
@@ -35,19 +43,16 @@ Package {
             "bc_mf_resume",
             "bc_mf_seek",
             "bc_mf_set_speed",
+            "bc_mf_set_volume",
             "bc_mf_position",
             "bc_mf_duration",
             "bc_mf_close",
-            "bc_mf_poll_ready",
-            "bc_init_cwd",
-            "bc_apply_window_icon",
             "bc_pick_open_opml",
             "bc_pick_save_opml",
-            "ShellExecuteA",
         ]
         windows: Link {
             c_sources: ["mf_audio.c"]
-            libs: ["mfplat", "mfuuid", "ole32", "oleaut32", "winhttp", "shell32", "comdlg32"]
+            libs: ["mfplat", "mfuuid", "ole32", "oleaut32", "comdlg32"]
         }
     }
 }

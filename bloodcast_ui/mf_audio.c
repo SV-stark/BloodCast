@@ -6,7 +6,6 @@
 #include <mfapi.h>
 #include <mfmediaengine.h>
 #include <audiosessiontypes.h>
-#include <winhttp.h>
 #include <commdlg.h>
 #include <math.h>
 #include <string.h>
@@ -107,124 +106,8 @@ static int bc_ensure_engine(void) {
     return 0;
 }
 
-/// Resolves multi-hop podcast CDN redirects (pscrb.fm -> podtrac -> CDN) using WinHTTP HEAD
-/// so IMFMediaEngine receives a direct streamable HTTPS MP3 URL.
-static void bc_resolve_redirects(const WCHAR *in_url, WCHAR *out_url, DWORD out_chars) {
-    wcsncpy_s(out_url, out_chars, in_url, _TRUNCATE);
-
-    URL_COMPONENTS uc;
-    WCHAR host[256];
-    WCHAR path[2048];
-    ZeroMemory(&uc, sizeof(uc));
-    uc.dwStructSize = sizeof(uc);
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 2048;
-
-    if (!WinHttpCrackUrl(in_url, 0, 0, &uc)) return;
-
-    HINTERNET hSession = WinHttpOpen(
-        L"BloodCast/1.0",
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0
-    );
-    if (!hSession) return;
-    WinHttpSetTimeouts(hSession, 4000, 4000, 4000, 4000);
-
-    HINTERNET hConn = WinHttpConnect(hSession, host, uc.nPort, 0);
-    if (!hConn) {
-        WinHttpCloseHandle(hSession);
-        return;
-    }
-
-    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hReq = WinHttpOpenRequest(
-        hConn,
-        L"GET",
-        path,
-        NULL,
-        WINHTTP_NO_REFERER,
-        WINHTTP_DEFAULT_ACCEPT_TYPES,
-        flags
-    );
-    if (hReq) {
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-        WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
-        LPCWSTR range_hdr = L"Range: bytes=0-1\r\n";
-        if (WinHttpSendRequest(hReq, range_hdr, (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(hReq, NULL)) {
-            DWORD len_bytes = out_chars * (DWORD)sizeof(WCHAR);
-            WinHttpQueryOption(hReq, WINHTTP_OPTION_URL, out_url, &len_bytes);
-        }
-        WinHttpCloseHandle(hReq);
-    }
-    WinHttpCloseHandle(hConn);
-    WinHttpCloseHandle(hSession);
-}
-
-typedef struct BcResolveJob {
-    WCHAR url[4096];
-    double start_sec;
-    double speed;
-    volatile LONG done;
-    WCHAR resolved[4096];
-} BcResolveJob;
-
-static BcResolveJob *g_pending_job = NULL;
-static CRITICAL_SECTION g_job_cs;
-static BOOL g_job_cs_init = FALSE;
-
-static void bc_ensure_job_cs(void) {
-    if (!g_job_cs_init) {
-        InitializeCriticalSection(&g_job_cs);
-        g_job_cs_init = TRUE;
-    }
-}
-
-static int bc_start_source_now(const WCHAR *final_wurl, double start_sec, double speed) {
-    int er = bc_ensure_engine();
-    if (er != 0) return er;
-    BSTR bstr = SysAllocString(final_wurl);
-    if (bstr == NULL) return -4;
-    double spd = (speed >= 0.25 && speed <= 4.0) ? speed : 1.0;
-    IMFMediaEngine_SetAutoPlay(g_engine, TRUE);
-    HRESULT hr = IMFMediaEngine_SetSource(g_engine, bstr);
-    SysFreeString(bstr);
-    if (FAILED(hr)) return (int)hr;
-    IMFMediaEngine_Load(g_engine);
-    IMFMediaEngine_SetPlaybackRate(g_engine, spd);
-    if (start_sec > 0.0) {
-        IMFMediaEngine_SetCurrentTime(g_engine, start_sec);
-    }
-    hr = IMFMediaEngine_Play(g_engine);
-    return SUCCEEDED(hr) ? 0 : (int)hr;
-}
-
-static DWORD WINAPI bc_resolve_thread(LPVOID param) {
-    BcResolveJob *job = (BcResolveJob *)param;
-    bc_resolve_redirects(job->url, job->resolved, 4096);
-    InterlockedExchange(&job->done, 1);
-    return 0;
-}
-
-int bc_mf_poll_ready(void) {
-    if (!g_job_cs_init) return 0;
-    EnterCriticalSection(&g_job_cs);
-    BcResolveJob *job = g_pending_job;
-    if (job != NULL && InterlockedCompareExchange(&job->done, 1, 1) == 1) {
-        g_pending_job = NULL;
-        LeaveCriticalSection(&g_job_cs);
-        int rc = bc_start_source_now(job->resolved, job->start_sec, job->speed);
-        HeapFree(GetProcessHeap(), 0, job);
-        return rc == 0 ? 1 : -1;
-    }
-    LeaveCriticalSection(&g_job_cs);
-    return 0;
-}
-
+/// Plays a direct audio URL or local file path using Windows Media Foundation (`IMFMediaEngine`).
+/// HTTP redirect resolution is handled in pure Blood via `pkg/http`.
 int bc_mf_play_url(const char *url, double start_sec, double speed) {
     if (url == NULL || url[0] == '\0') return -1;
     int er = bc_ensure_engine();
@@ -246,37 +129,22 @@ int bc_mf_play_url(const char *url, double start_sec, double speed) {
     if (wurl == NULL) return -3;
     MultiByteToWideChar(CP_UTF8, 0, src_url, -1, wurl, wlen);
 
-    if (!is_net) {
-        int rc = bc_start_source_now(wurl, start_sec, speed);
-        HeapFree(GetProcessHeap(), 0, wurl);
-        return rc;
-    }
-
-    /* Non-blocking background redirect resolution so the UI thread never hangs! */
-    bc_ensure_job_cs();
-    BcResolveJob *job = (BcResolveJob *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(BcResolveJob));
-    if (job == NULL) {
-        HeapFree(GetProcessHeap(), 0, wurl);
-        return -5;
-    }
-    wcsncpy_s(job->url, 4096, wurl, _TRUNCATE);
-    wcsncpy_s(job->resolved, 4096, wurl, _TRUNCATE);
-    job->start_sec = start_sec;
-    job->speed = speed;
-    job->done = 0;
+    BSTR bstr = SysAllocString(wurl);
     HeapFree(GetProcessHeap(), 0, wurl);
+    if (bstr == NULL) return -4;
 
-    EnterCriticalSection(&g_job_cs);
-    g_pending_job = job;
-    LeaveCriticalSection(&g_job_cs);
-
-    HANDLE th = CreateThread(NULL, 0, bc_resolve_thread, job, 0, NULL);
-    if (th != NULL) {
-        CloseHandle(th);
-    } else {
-        InterlockedExchange(&job->done, 1);
+    double spd = (speed >= 0.25 && speed <= 4.0) ? speed : 1.0;
+    IMFMediaEngine_SetAutoPlay(g_engine, TRUE);
+    HRESULT hr = IMFMediaEngine_SetSource(g_engine, bstr);
+    SysFreeString(bstr);
+    if (FAILED(hr)) return (int)hr;
+    IMFMediaEngine_Load(g_engine);
+    IMFMediaEngine_SetPlaybackRate(g_engine, spd);
+    if (start_sec > 0.0) {
+        IMFMediaEngine_SetCurrentTime(g_engine, start_sec);
     }
-    return 0;
+    hr = IMFMediaEngine_Play(g_engine);
+    return SUCCEEDED(hr) ? 0 : (int)hr;
 }
 
 void bc_mf_pause(void) {
@@ -303,6 +171,13 @@ void bc_mf_set_speed(double speed) {
     }
 }
 
+void bc_mf_set_volume(double vol) {
+    if (g_engine != NULL) {
+        double v = vol < 0.0 ? 0.0 : (vol > 1.0 ? 1.0 : vol);
+        IMFMediaEngine_SetVolume(g_engine, v);
+    }
+}
+
 double bc_mf_position(void) {
     if (g_engine == NULL) return 0.0;
     double p = IMFMediaEngine_GetCurrentTime(g_engine);
@@ -313,41 +188,6 @@ double bc_mf_duration(void) {
     if (g_engine == NULL) return 0.0;
     double d = IMFMediaEngine_GetDuration(g_engine);
     return (isfinite(d) && d > 0.0) ? d : 0.0;
-}
-
-static BOOL CALLBACK bc_set_icon_enum(HWND hwnd, LPARAM lparam) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == GetCurrentProcessId() && IsWindowVisible(hwnd)) {
-        HICON *icons = (HICON *)lparam;
-        if (icons[0]) SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)icons[0]);
-        if (icons[1]) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icons[1]);
-    }
-    return TRUE;
-}
-
-static BOOL g_icon_applied = FALSE;
-
-void bc_apply_window_icon(void) {
-    if (g_icon_applied) return;
-    HICON icons[2];
-    icons[0] = (HICON)LoadImageA(NULL, "bloodcast.ico", IMAGE_ICON, 256, 256, LR_LOADFROMFILE | LR_DEFAULTSIZE);
-    icons[1] = (HICON)LoadImageA(NULL, "bloodcast.ico", IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
-    if (icons[0] || icons[1]) {
-        EnumWindows(bc_set_icon_enum, (LPARAM)icons);
-        g_icon_applied = TRUE;
-    }
-}
-
-void bc_init_cwd(void) {
-    char buf[MAX_PATH * 2];
-    DWORD n = GetModuleFileNameA(NULL, buf, sizeof(buf));
-    if (n == 0 || n >= sizeof(buf)) return;
-    char *slash = strrchr(buf, '\\');
-    if (slash != NULL) {
-        *slash = '\0';
-        SetCurrentDirectoryA(buf);
-    }
 }
 
 int bc_pick_open_opml(char *out_path, unsigned int cap) {

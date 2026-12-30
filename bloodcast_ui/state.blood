@@ -1,0 +1,411 @@
+namespace bloodcast_ui
+
+/// Pure state reducer with zero I/O or FFI side effects.
+pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.SelectNav { tab } => {
+            s.nav = tab
+            if tab != .Subscriptions { s.selected_podcast_id = .None }
+        }
+        Msg.SelectFilter { filter } => s.filter = filter
+        Msg.SelectSort { sort } => {
+            s.sort = sort
+            s.state_dirty = true
+        }
+        Msg.CycleTheme => {
+            s.theme = match s.theme {
+                .Dark => .Light,
+                .Light => .System,
+                .System => .Dark,
+            }
+            s.state_dirty = true
+        }
+        Msg.InspectEpisode { id } => s.inspected_id = .Some(id)
+        Msg.CloseInspector => s.inspected_id = .None
+        Msg.FilterPodcast { podcast_id } => {
+            s.nav = .Subscriptions
+            s.selected_podcast_id = .Some(podcast_id)
+        }
+        Msg.ClearPodcastFilter => s.selected_podcast_id = .None
+        Msg.SetSearchQuery { query } => s.search_query = move query
+        Msg.QuickTopic { topic } => s.search_query = move topic
+        Msg.RunSearch => ()
+        Msg.RefreshAllFeeds => s.last_error = .None
+        Msg.RetryLastError => s.last_error = .None
+        Msg.ClearError => s.last_error = .None
+        Msg.ImportOpml => ()
+        Msg.ExportOpml => ()
+        Msg.SetEpisodeQuery { query } => s.episode_query = move query
+        Msg.SubscribeResult { index } => {
+            if index < s.search_results.len() {
+                let item = s.search_results[index].clone()
+                if !podcast_subscribed_url(s, item.feed_url) {
+                    let new_id = s.podcasts.len()
+                    s.podcasts.push(Podcast {
+                        id: new_id,
+                        title: item.title.clone(),
+                        author: item.author.clone(),
+                        category: item.category.clone(),
+                        description: "Subscribed from Discover directory.",
+                        feed_url: item.feed_url.clone(),
+                    })
+                    s.selected_podcast_id = .Some(new_id)
+                    s.nav = .Subscriptions
+                    s.status_text = "Subscribed to ${item.title}"
+                    s.state_dirty = true
+                } else {
+                    s.status_text = "Already subscribed to ${item.title}"
+                }
+            }
+        }
+        Msg.UnsubscribePodcast { podcast_id } => {
+            let next_pods = [p.clone() for p in s.podcasts if p.id != podcast_id]
+            let next_eps = [ep.clone() for ep in s.episodes if ep.podcast_id != podcast_id]
+            let next_q: Vec<u64> = []
+            for qid in s.queue {
+                let keep = if find_episode_index(s, qid) is .Some(ei) {
+                    s.episodes[ei].podcast_id != podcast_id
+                } else {
+                    false
+                }
+                if keep { next_q.push(qid) }
+            }
+            s.podcasts = move next_pods
+            s.episodes = move next_eps
+            s.queue = move next_q
+            s.selected_podcast_id = .None
+            s.status_text = "Unsubscribed from show"
+            s.state_dirty = true
+        }
+        Msg.PlayEpisode { id } => {
+            if find_episode_index(s, id) is .Some(idx) {
+                let same = s.current_id == .Some(id)
+                if same && s.is_playing {
+                    s.is_playing = false
+                } else {
+                    s.current_id = .Some(id)
+                    s.is_playing = true
+                    s.last_error = .None
+                    s.play_seq += 1
+                    s.episodes[idx].in_inbox = false
+                    s.episodes[idx].last_played_seq = s.play_seq
+                    if s.episodes[idx].played {
+                        s.episodes[idx].played = false
+                        s.episodes[idx].position_sec = 0
+                    }
+                    s.state_dirty = true
+                    if !s.timer_armed {
+                        s.timer_armed = true
+                        cmds.after(std.time.millis(1000), Msg.Tick)
+                    }
+                }
+            }
+        }
+        Msg.TogglePlay => {
+            if s.is_playing {
+                s.is_playing = false
+                s.state_dirty = true
+            } else {
+                if s.current_id.is_none() && !s.queue.is_empty() {
+                    s.current_id = .Some(s.queue[0])
+                }
+                if s.current_id.is_some() {
+                    s.is_playing = true
+                    s.last_error = .None
+                    if !s.timer_armed {
+                        s.timer_armed = true
+                        cmds.after(std.time.millis(1000), Msg.Tick)
+                    }
+                }
+            }
+        }
+        Msg.SkipBack => {
+            if s.current_id is .Some(id) {
+                if find_episode_index(s, id) is .Some(idx) {
+                    let pos = s.episodes[idx].position_sec
+                    s.episodes[idx].position_sec = if pos > s.skip_back_sec {
+                        pos - s.skip_back_sec
+                    } else {
+                        0
+                    }
+                    s.state_dirty = true
+                }
+            }
+        }
+        Msg.SkipForward => {
+            if s.current_id is .Some(id) {
+                if find_episode_index(s, id) is .Some(idx) {
+                    let next = s.episodes[idx].position_sec + s.skip_fwd_sec
+                    let dur = s.episodes[idx].duration_sec
+                    s.episodes[idx].position_sec = if next < dur { next } else { dur }
+                    s.state_dirty = true
+                }
+            }
+        }
+        Msg.SeekTo { sec } => {
+            if s.current_id is .Some(id) {
+                if find_episode_index(s, id) is .Some(idx) {
+                    let dur = s.episodes[idx].duration_sec
+                    s.episodes[idx].position_sec = if sec < dur { sec } else { dur }
+                    s.state_dirty = true
+                }
+            }
+        }
+        Msg.SetVolume { vol } => {
+            let clamped = if vol < 0.0 { 0.0 } else if vol > 1.0 { 1.0 } else { vol }
+            s.volume = clamped
+            if clamped > 0.0 { s.muted = false }
+            s.state_dirty = true
+        }
+        Msg.ToggleMute => {
+            s.muted = !s.muted
+            s.state_dirty = true
+        }
+        Msg.CycleSpeed => {
+            s.speed_idx = (s.speed_idx + 1) % 6
+            let sp = speed_value(s.speed_idx)
+            s.custom_speed = sp
+            s.custom_speed_text = "$sp"
+            s.state_dirty = true
+        }
+        Msg.CycleSleep => {
+            s.sleep_idx = (s.sleep_idx + 1) % 5
+            match s.sleep_idx {
+                1 => { s.sleep_remaining_sec = 900; s.sleep_end_of_ep = false }
+                2 => { s.sleep_remaining_sec = 1800; s.sleep_end_of_ep = false }
+                3 => { s.sleep_remaining_sec = 3600; s.sleep_end_of_ep = false }
+                4 => { s.sleep_remaining_sec = 0; s.sleep_end_of_ep = true }
+                _ => { s.sleep_remaining_sec = 0; s.sleep_end_of_ep = false }
+            }
+        }
+        Msg.SetSleepMinutes { mins } => {
+            s.sleep_end_of_ep = false
+            s.sleep_remaining_sec = mins * 60
+            s.sleep_idx = if mins == 0 { 0 } else { 1 }
+        }
+        Msg.SetSleepEndOfEp => {
+            s.sleep_remaining_sec = 0
+            s.sleep_end_of_ep = true
+            s.sleep_idx = 4
+        }
+        Msg.SetCustomSpeedText { text } => s.custom_speed_text = move text
+        Msg.ApplyCustomSpeed => {
+            let parsed = std.num.parse_f64(s.custom_speed_text.trim()) catch {
+                std.Malformed { .. } => s.custom_speed.to_f64()
+            }
+            let clamped = if parsed < 0.25 { 0.25 } else if parsed > 4.0 { 4.0 } else { parsed }
+            s.custom_speed = clamped.to_f32()
+            s.state_dirty = true
+        }
+        Msg.TogglePlayerScreen => s.show_player_screen = !s.show_player_screen
+        Msg.ClosePlayerScreen => s.show_player_screen = false
+        Msg.ToggleSkipSilence => {
+            s.skip_silence = !s.skip_silence
+            s.state_dirty = true
+        }
+        Msg.ToggleAutoDeleteDownloads => {
+            s.auto_delete_downloads = !s.auto_delete_downloads
+            s.state_dirty = true
+        }
+        Msg.ToggleQueue { id } => {
+            if queue_contains(s, id) {
+                queue_remove(mut s, id)
+            } else {
+                s.queue.push(id)
+                if find_episode_index(s, id) is .Some(idx) {
+                    s.episodes[idx].in_inbox = false
+                }
+            }
+            s.state_dirty = true
+        }
+        Msg.PlayNext { id } => {
+            queue_push_front(mut s, id)
+            if find_episode_index(s, id) is .Some(idx) {
+                s.episodes[idx].in_inbox = false
+            }
+            s.status_text = "Moved to top of queue"
+            s.state_dirty = true
+        }
+        Msg.MoveQueueTop { pos } => {
+            if pos > 0 && pos < s.queue.len() {
+                let target = s.queue[pos]
+                queue_push_front(mut s, target)
+                s.state_dirty = true
+            }
+        }
+        Msg.MoveQueueUp { pos } => {
+            if pos > 0 && pos < s.queue.len() {
+                let tmp = s.queue[pos - 1]
+                s.queue[pos - 1] = s.queue[pos]
+                s.queue[pos] = tmp
+                s.state_dirty = true
+            }
+        }
+        Msg.MoveQueueDown { pos } => {
+            if pos + 1 < s.queue.len() {
+                let tmp = s.queue[pos + 1]
+                s.queue[pos + 1] = s.queue[pos]
+                s.queue[pos] = tmp
+                s.state_dirty = true
+            }
+        }
+        Msg.ClearPlayedFromQueue => {
+            let next: Vec<u64> = []
+            for id in s.queue {
+                let keep = if find_episode_index(s, id) is .Some(idx) {
+                    !s.episodes[idx].played
+                } else {
+                    false
+                }
+                if keep { next.push(id) }
+            }
+            s.queue = move next
+            s.state_dirty = true
+        }
+        Msg.TogglePlayed { id } => {
+            if find_episode_index(s, id) is .Some(idx) {
+                let now_played = !s.episodes[idx].played
+                s.episodes[idx].played = now_played
+                s.episodes[idx].in_inbox = false
+                s.episodes[idx].position_sec = if now_played {
+                    s.episodes[idx].duration_sec
+                } else {
+                    0
+                }
+                if now_played && s.remove_finished {
+                    queue_remove(mut s, id)
+                }
+                s.state_dirty = true
+            }
+        }
+        Msg.MarkAllPlayed { podcast_id } => {
+            for i in 0..s.episodes.len() {
+                let matches = match podcast_id {
+                    .Some(pid) => s.episodes[i].podcast_id == pid,
+                    .None => true,
+                }
+                if matches {
+                    s.episodes[i].played = true
+                    s.episodes[i].in_inbox = false
+                    s.episodes[i].position_sec = s.episodes[i].duration_sec
+                }
+            }
+            s.status_text = "Marked episodes as played"
+            s.state_dirty = true
+        }
+        Msg.ToggleFavorite { id } => {
+            if find_episode_index(s, id) is .Some(idx) {
+                s.episodes[idx].favorite = !s.episodes[idx].favorite
+                s.state_dirty = true
+            }
+        }
+        Msg.ToggleDownload { id } => {
+            if find_episode_index(s, id) is .Some(idx) {
+                if s.episodes[idx].downloaded {
+                    s.episodes[idx].downloaded = false
+                    s.episodes[idx].download_pending = false
+                } else if s.episodes[idx].audio_url.is_empty() {
+                    s.episodes[idx].downloaded = true
+                } else {
+                    s.episodes[idx].download_pending = true
+                }
+                s.state_dirty = true
+            }
+        }
+        Msg.DismissInbox { id } => {
+            if find_episode_index(s, id) is .Some(idx) {
+                s.episodes[idx].in_inbox = false
+                s.state_dirty = true
+            }
+        }
+        Msg.ArchiveAllInbox => {
+            for i in 0..s.episodes.len() {
+                s.episodes[i].in_inbox = false
+            }
+            s.status_text = "Inbox archived"
+            s.state_dirty = true
+        }
+        Msg.ToggleAutoAdvance => {
+            s.auto_advance = !s.auto_advance
+            s.state_dirty = true
+        }
+        Msg.ToggleRemoveFinished => {
+            s.remove_finished = !s.remove_finished
+            s.state_dirty = true
+        }
+        Msg.CycleSkipBack => {
+            s.skip_back_sec = match s.skip_back_sec {
+                10 => 15,
+                15 => 30,
+                _ => 10,
+            }
+            s.state_dirty = true
+        }
+        Msg.CycleSkipForward => {
+            s.skip_fwd_sec = match s.skip_fwd_sec {
+                15 => 30,
+                30 => 45,
+                45 => 60,
+                _ => 15,
+            }
+            s.state_dirty = true
+        }
+        Msg.Tick => {
+            s.timer_armed = false
+            if s.is_playing && !s.sleep_end_of_ep && s.sleep_remaining_sec > 0 {
+                if s.sleep_remaining_sec <= 1 {
+                    s.sleep_remaining_sec = 0
+                    s.sleep_idx = 0
+                    s.is_playing = false
+                    s.status_text = "Sleep timer paused playback"
+                    s.state_dirty = true
+                    return
+                }
+                s.sleep_remaining_sec -= 1
+            }
+            if s.is_playing {
+                if s.current_id is .Some(id) {
+                    if find_episode_index(s, id) is .Some(idx) {
+                        let base_step: u64 = if s.speed_idx >= 4 { 2 } else { 1 }
+                        let trim: u64 = if s.skip_silence && (s.episodes[idx].position_sec % 4 == 0) {
+                            s.silence_skipped_sec += 1
+                            1
+                        } else {
+                            0
+                        }
+                        let step = base_step + trim
+                        let next_pos = s.episodes[idx].position_sec + step
+                        let dur = s.episodes[idx].duration_sec
+                        if next_pos >= dur {
+                            s.episodes[idx].position_sec = dur
+                            s.episodes[idx].played = true
+                            s.state_dirty = true
+                            if s.remove_finished { queue_remove(mut s, id) }
+                            if s.sleep_end_of_ep {
+                                s.sleep_end_of_ep = false
+                                s.sleep_idx = 0
+                                s.is_playing = false
+                                s.status_text = "Sleep timer ended at end of episode"
+                            } else if s.auto_advance && !s.queue.is_empty() {
+                                let next_id = s.queue[0]
+                                s.current_id = .Some(next_id)
+                                s.play_seq += 1
+                                if find_episode_index(s, next_id) is .Some(ni) {
+                                    s.episodes[ni].last_played_seq = s.play_seq
+                                }
+                            } else {
+                                s.is_playing = false
+                            }
+                        } else {
+                            s.episodes[idx].position_sec = next_pos
+                        }
+                    }
+                }
+                if s.is_playing {
+                    s.timer_armed = true
+                    cmds.after(std.time.millis(1000), Msg.Tick)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,319 @@
+namespace bloodcast_ui
+
+@derive(std.Json)
+priv struct PersistedEpisode {
+    pub id: u64 = 0
+    pub position_sec: u64 = 0
+    pub played: bool = false
+    pub in_inbox: bool = true
+    pub favorite: bool = false
+    pub downloaded: bool = false
+    pub last_played_seq: u64 = 0
+}
+
+@derive(std.Json)
+priv struct PersistedAppState {
+    pub current_id: u64 = 0
+    pub has_current: bool = true
+    pub queue: Vec<u64> = []
+    pub speed_idx: u64 = 1
+    pub custom_speed: f64 = 1.0
+    pub volume: f64 = 1.0
+    pub muted: bool = false
+    pub skip_back_sec: u64 = 15
+    pub skip_fwd_sec: u64 = 30
+    pub auto_advance: bool = true
+    pub remove_finished: bool = true
+    pub auto_delete_downloads: bool = false
+    pub skip_silence: bool = false
+    pub silence_skipped_sec: u64 = 0
+    pub theme_id: u64 = 0
+    pub sort_id: u64 = 0
+    pub play_seq: u64 = 1
+    pub episodes: Vec<PersistedEpisode> = []
+}
+
+/// Creates a bounded LRU cache (`pkg/cache`) for uploaded podcast artwork `ImageId`s.
+pub fn new_artwork_cache() -> cache.Cache<u64, ui.ImageId> fails { cache.Error } {
+    cache.Cache.new<u64, ui.ImageId>(cache.Config {
+        max_entries: 64,
+        ttl_ns: 3_600_000_000_000,
+        policy: .Lru,
+    })?
+}
+
+/// Creates a TTL-backed LRU cache (`pkg/cache`) to deduplicate outbound feed/artwork fetches.
+pub fn new_feed_cache() -> cache.Cache<str, u64> fails { cache.Error } {
+    cache.Cache.new<str, u64>(cache.Config {
+        max_entries: 128,
+        ttl_ns: 300_000_000_000,
+        policy: .Lru,
+    })?
+}
+
+/// Pure Blood JPEG/PNG decoder & square resizer using `pkg/image`.
+pub fn decode_image_pure_blood(raw: [u8], target: u32) -> Option<Vec<u8>> {
+    if target == 0 || raw.len() < 16 { return .None }
+    let img = image.decode(raw, image.Caps {}) catch {
+        image.Error.Malformed => return .None
+        image.Error.Unsupported => return .None
+        image.Error.PixelLimit { .. } => return .None
+    }
+    let sw = img.w.to_u64()
+    let sh = img.h.to_u64()
+    if sw == 0 || sh == 0 { return .None }
+    let tw = target.to_u64()
+    let th = target.to_u64()
+    let out: Vec<u8> = Vec.with_capacity<u8>(tw * th * 4)
+    for y in 0..th {
+        let sy = (y * sh) / th
+        for x in 0..tw {
+            let sx = (x * sw) / tw
+            let off = (sy * sw + sx) * 4
+            if off + 3 < img.pixels.len() {
+                out.push(img.pixels[off])
+                out.push(img.pixels[off + 1])
+                out.push(img.pixels[off + 2])
+                out.push(img.pixels[off + 3])
+            } else {
+                out.push(0)
+                out.push(0)
+                out.push(0)
+                out.push(255)
+            }
+        }
+    }
+    .Some(out)
+}
+
+priv fn kv_put_str(key_str: str, body: str) needs { std.sys.Fs } {
+    let db = kv.KvDb.open("bloodcast_db") catch { _ => return }
+    let k = std.bytes.of_str(key_str)
+    let v = std.bytes.of_str(body)
+    let _ = db.put(k.view_of(), v.view_of()) catch { _ => () }
+    let _ = kv.KvDb.close(move db) catch { _ => return }
+}
+
+priv fn kv_get_str(key_str: str) -> Option<str> needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists("bloodcast_db") catch { std.sys.IoError { .. } => false }
+    if !exists { return .None }
+    let db = kv.KvDb.open("bloodcast_db") catch { _ => return .None }
+    let k = std.bytes.of_str(key_str)
+    let bytes = db.get(k.view_of()) catch { _ => .None }
+    let _ = kv.KvDb.close(move db) catch { _ => return .None }
+    let .Some(b) = bytes else { return .None }
+    let s = std.text.from_utf8(b) catch { std.Malformed { .. } => return .None }
+    .Some(s)
+}
+
+pub fn kv_save_subscriptions(body: str) needs { std.sys.Fs } {
+    kv_put_str("subscriptions_v1", body)
+}
+
+pub fn kv_load_subscriptions() -> Option<str> needs { std.sys.Fs } {
+    kv_get_str("subscriptions_v1")
+}
+
+pub fn save_subscriptions(s: AppState) needs { std.sys.Fs } {
+    let lines = [
+        "${p.id}\t${p.title}\t${p.author}\t${p.category}\t${p.feed_url}"
+        for p in s.podcasts if p.id >= 5
+    ]
+    kv_save_subscriptions(std.text.join(lines, "\n"))
+}
+
+pub fn load_saved_subscriptions(mut s: AppState) needs { std.sys.Fs } {
+    let text = if kv_load_subscriptions() is .Some(kv_text) {
+        kv_text
+    } else {
+        let exists = std.sys.Fs.exists("subscriptions.txt") catch { std.sys.IoError { .. } => false }
+        if !exists { return }
+        std.sys.Fs.read_text("subscriptions.txt") catch {
+            std.sys.IoError { .. } => return
+            std.Malformed { .. } => return
+        }
+    }
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let cols = trimmed.split("\t")
+        if cols.len() >= 5 {
+            let feed_url = cols[4].trim()
+            if feed_url.is_empty() || podcast_subscribed_url(s, feed_url) { continue }
+            let next_id = s.podcasts.len()
+            s.podcasts.push(Podcast {
+                id: next_id,
+                title: cols[1].clone(),
+                author: cols[2].clone(),
+                category: cols[3].clone(),
+                description: "Subscribed podcast.",
+                feed_url,
+            })
+        }
+    }
+}
+
+priv fn theme_to_id(t: ThemeMode) -> u64 {
+    match t { .Dark => 0, .Light => 1, .System => 2 }
+}
+
+priv fn id_to_theme(id: u64) -> ThemeMode {
+    match id { 1 => .Light, 2 => .System, _ => .Dark }
+}
+
+priv fn sort_to_id(s: EpisodeSort) -> u64 {
+    match s { .Newest => 0, .Oldest => 1, .Duration => 2, .UnplayedFirst => 3 }
+}
+
+priv fn id_to_sort(id: u64) -> EpisodeSort {
+    match id { 1 => .Oldest, 2 => .Duration, 3 => .UnplayedFirst, _ => .Newest }
+}
+
+/// Persists full playback state, queue, settings, and per-episode flags into `pkg/kv` as JSON.
+pub fn save_app_state(s: AppState) needs { std.sys.Fs } {
+    let eps: Vec<PersistedEpisode> = [
+        PersistedEpisode {
+            id: ep.id,
+            position_sec: ep.position_sec,
+            played: ep.played,
+            in_inbox: ep.in_inbox,
+            favorite: ep.favorite,
+            downloaded: ep.downloaded,
+            last_played_seq: ep.last_played_seq,
+        }
+        for ep in s.episodes
+        if ep.position_sec > 0 || ep.played || ep.favorite || ep.downloaded || !ep.in_inbox || ep.last_played_seq > 0
+    ]
+    let payload = PersistedAppState {
+        current_id: if s.current_id is .Some(cid) { cid } else { 0 },
+        has_current: s.current_id.is_some(),
+        queue: s.queue.clone(),
+        speed_idx: s.speed_idx,
+        custom_speed: s.custom_speed.to_f64(),
+        volume: s.volume.to_f64(),
+        muted: s.muted,
+        skip_back_sec: s.skip_back_sec,
+        skip_fwd_sec: s.skip_fwd_sec,
+        auto_advance: s.auto_advance,
+        remove_finished: s.remove_finished,
+        auto_delete_downloads: s.auto_delete_downloads,
+        skip_silence: s.skip_silence,
+        silence_skipped_sec: s.silence_skipped_sec,
+        theme_id: theme_to_id(s.theme),
+        sort_id: sort_to_id(s.sort),
+        play_seq: s.play_seq,
+        episodes: move eps,
+    }
+    let encoded = std.json.encode(payload)
+    kv_put_str("app_state_v1", encoded)
+}
+
+/// Restores saved playback state, queue, settings, and per-episode flags from `pkg/kv`.
+pub fn load_app_state(mut s: AppState) needs { std.sys.Fs } {
+    let .Some(raw) = kv_get_str("app_state_v1") else { return }
+    let saved = std.json.decode<PersistedAppState>(raw) catch {
+        std.json.Bad { .. } => return
+    }
+    s.current_id = if saved.has_current { .Some(saved.current_id) } else { .None }
+    if !saved.queue.is_empty() {
+        s.queue = saved.queue.clone()
+    }
+    s.speed_idx = saved.speed_idx
+    if saved.custom_speed >= 0.25 && saved.custom_speed <= 4.0 {
+        s.custom_speed = saved.custom_speed.to_f32()
+        s.custom_speed_text = format_speed_label(s.custom_speed)
+    }
+    if saved.volume >= 0.0 && saved.volume <= 1.0 {
+        s.volume = saved.volume.to_f32()
+    }
+    s.muted = saved.muted
+    if saved.skip_back_sec >= 5 { s.skip_back_sec = saved.skip_back_sec }
+    if saved.skip_fwd_sec >= 5 { s.skip_fwd_sec = saved.skip_fwd_sec }
+    s.auto_advance = saved.auto_advance
+    s.remove_finished = saved.remove_finished
+    s.auto_delete_downloads = saved.auto_delete_downloads
+    s.skip_silence = saved.skip_silence
+    s.silence_skipped_sec = saved.silence_skipped_sec
+    s.theme = id_to_theme(saved.theme_id)
+    s.sort = id_to_sort(saved.sort_id)
+    if saved.play_seq > s.play_seq { s.play_seq = saved.play_seq }
+    for pe in saved.episodes {
+        if find_episode_index(s, pe.id) is .Some(idx) {
+            s.episodes[idx].position_sec = pe.position_sec
+            s.episodes[idx].played = pe.played
+            s.episodes[idx].in_inbox = pe.in_inbox
+            s.episodes[idx].favorite = pe.favorite
+            s.episodes[idx].downloaded = pe.downloaded
+            s.episodes[idx].last_played_seq = pe.last_played_seq
+        }
+    }
+}
+
+pub fn replace_podcast_episodes(mut s: AppState, pod_id: u64, parsed: Vec<Episode>) {
+    if parsed.is_empty() { return }
+    let next_eps = [ep.clone() for ep in s.episodes if !(ep.podcast_id == pod_id && ep.id >= 100)]
+    for ep in parsed {
+        next_eps.push(ep.clone())
+    }
+    s.episodes = move next_eps
+}
+
+pub fn load_cached_rss_episodes(mut s: AppState) needs { std.sys.Fs } {
+    for p in s.podcasts {
+        let pod_id = p.id
+        let rss_bytes = std.sys.Fs.read("feed_${pod_id}.xml") catch { std.sys.IoError { .. } => [] }
+        if rss_bytes.len() > 200 {
+            let start_id = 100 + (pod_id * 100)
+            let parsed = parse_rss_episodes(pod_id, rss_bytes.view_of(), start_id, 20)
+            for ep in parsed {
+                s.episodes.push(ep.clone())
+            }
+        }
+    }
+}
+
+/// Pure Blood PCM synthesizer using `pkg/audio` for offline fallback playback.
+pub fn build_demo_wav() -> Vec<u8> fails { audio.Error } {
+    let sr: u32 = 22050
+    let total_sec: u64 = 6
+    let n = sr.to_u64() * total_sec
+    let samples: Vec<f32> = Vec.with_capacity<f32>(n)
+    let phase: f32 = 0.0
+    for i in 0..n {
+        let t_ms = (i * 1000) / sr.to_u64()
+        let freq: f32 = if t_ms < 700 {
+            261.63
+        } else if t_ms < 1400 {
+            329.63
+        } else if t_ms < 2100 {
+            392.00
+        } else if t_ms < 3200 {
+            0.0
+        } else if t_ms < 4000 {
+            293.66
+        } else if t_ms < 4800 {
+            369.99
+        } else if t_ms < 5600 {
+            440.00
+        } else {
+            0.0
+        }
+        if freq == 0.0 {
+            samples.push(0.0)
+        } else {
+            phase += freq / sr.to_f32()
+            if phase >= 1.0 { phase -= 1.0 }
+            let tri = if phase < 0.5 { (phase * 4.0) - 1.0 } else { 3.0 - (phase * 4.0) }
+            samples.push(tri * 0.25)
+        }
+    }
+    audio.encode_wav_mono_i16(samples.view_of(), sr)?
+}
+
+pub fn ensure_demo_audio() needs { std.sys.Fs } {
+    let path = "bloodcast_demo.wav"
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if exists { return }
+    let wav = build_demo_wav() catch { audio.Error { .. } => return }
+    let _ = std.sys.Fs.write(path, wav) catch { std.sys.IoError { .. } => () }
+}

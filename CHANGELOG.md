@@ -4,6 +4,31 @@ All notable changes to **BloodCast** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-30
+
+### Added
+- **Blood `0.0.28` Modular Rewrite**: Split the 2,981-line `main.blood` monolith into focused modules under `bloodcast_ui/` (`model.blood`, `seed.blood`, `feeds.blood`, `storage.blood`, `state.blood`, `theme.blood`, `views.blood`, `main.blood`, `bloodcast_tests.blood`).
+- **Full `pkg/kv` State Persistence**: Added `@derive(std.Json)` persistence (`app_state_v1`) saving and restoring queue order, current episode, playback positions, played/favorite/inbox/downloaded flags, speed, volume/mute, skip intervals, auto-advance, remove-finished, auto-delete-downloads, skip silence, sort order, and theme mode.
+- **Real Offline Downloads & Delete**: Wired `Msg.ToggleDownload` to `net_worker` for real background audio downloads (`ep_<id>.<ext>`), live `"Saving..."` status, actual disk MB reporting, local file deletion, and optional auto-delete after playing.
+- **Volume Slider, Mute, Play Next & Unsubscribe**: Added `bc_mf_set_volume` in `mf_audio.c`, volume/mute controls in both the Player Bar and Now Playing screen, `Play Next` (push to front of queue), and `Unsubscribe` in Subscriptions.
+- **Rich RSS Show Notes & Clickable Timestamps**: Parsed `<description>`/`<content:encoded>`/`<summary>` (tag-stripped + HTML-decoded), `<pubDate>`, `<itunes:duration>`, and enclosure `length`, plus clickable `MM:SS`/`HH:MM:SS` jump chips in the Inspector and Now Playing screen.
+- **Error/Retry Banner, Sorting, Bulk Actions & Theme Toggle**: Added dismissible Error/Retry banner, episode sorting (`Newest`, `Oldest`, `Duration`, `Unplayed First`), `Archive All`, `Mark All Played`, queue `Top`, compact responsive widths, and `Dark`/`Light`/`System` theme switching (`ui.tokens`).
+- **Blood `0.0.28` Package Integrations**:
+  - `tls.awslc` for `http.Client.Host` HTTPS.
+  - Typed `std.json` decoding for iTunes Search API responses.
+  - `schedule` exponential backoff with Full jitter and retries on downloads.
+  - `ratelimit` (`AtomicLimiter`) and `pool` (`KeyedPool` with linear `KeyedTicket`) in `net_worker`.
+  - `std.url.encode_component` query encoding and `std.mime` detection.
+  - `log.File` structured logging (`bloodcast.log`, rotating at 1 MiB).
+  - TTL-backed `cache.Cache` wired into artwork uploads and feed deduplication.
+  - `std.compress.gzip` transparent RSS decompression and `flac` header detection.
+  - `verify` property-based tests (25/25 tests passing).
+
+### Changed
+- Upgraded Blood toolchain, `package.lock` (29 verified deps), README, and CI workflow to **0.0.28**.
+- Removed deprecated `ui.inbox` dependency and obsolete `integrations.blood`.
+- Kept `comdlg32` OPML pickers in `mf_audio.c` (upstream `ui.desktop` `win/desktop_win.c` still fails MSVC x86 linking in Blood `0.0.28` due to `__asm__`).
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

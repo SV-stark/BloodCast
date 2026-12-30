@@ -1,0 +1,444 @@
+namespace bloodcast_ui
+
+@derive(Copy, Eq, Show)
+pub enum NavTab {
+    Inbox,
+    Queue,
+    Subscriptions,
+    Episodes,
+    Downloads,
+    History,
+    Discover,
+    Settings,
+}
+
+@derive(Copy, Eq, Show)
+pub enum EpisodeFilter {
+    All,
+    Unplayed,
+    Downloaded,
+    Favorites,
+}
+
+@derive(Copy, Eq, Show)
+pub enum EpisodeSort {
+    Newest,
+    Oldest,
+    Duration,
+    UnplayedFirst,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ThemeMode {
+    Dark,
+    Light,
+    System,
+}
+
+@derive(Eq)
+pub enum Msg {
+    SelectNav { tab: NavTab },
+    SelectFilter { filter: EpisodeFilter },
+    SelectSort { sort: EpisodeSort },
+    CycleTheme,
+    InspectEpisode { id: u64 },
+    CloseInspector,
+    PlayEpisode { id: u64 },
+    TogglePlay,
+    SkipBack,
+    SkipForward,
+    SeekTo { sec: u64 },
+    SetVolume { vol: f32 },
+    ToggleMute,
+    CycleSpeed,
+    CycleSleep,
+    ToggleSkipSilence,
+    ToggleAutoDeleteDownloads,
+    ToggleQueue { id: u64 },
+    PlayNext { id: u64 },
+    MoveQueueTop { pos: u64 },
+    MoveQueueUp { pos: u64 },
+    MoveQueueDown { pos: u64 },
+    ClearPlayedFromQueue,
+    TogglePlayed { id: u64 },
+    MarkAllPlayed { podcast_id: Option<u64> },
+    ToggleFavorite { id: u64 },
+    ToggleDownload { id: u64 },
+    DismissInbox { id: u64 },
+    ArchiveAllInbox,
+    UnsubscribePodcast { podcast_id: u64 },
+    ToggleAutoAdvance,
+    ToggleRemoveFinished,
+    CycleSkipBack,
+    CycleSkipForward,
+    Tick,
+    FilterPodcast { podcast_id: u64 },
+    ClearPodcastFilter,
+    SetSearchQuery { query: str },
+    RunSearch,
+    QuickTopic { topic: str },
+    SubscribeResult { index: u64 },
+    RefreshAllFeeds,
+    RetryLastError,
+    ClearError,
+    SetEpisodeQuery { query: str },
+    ImportOpml,
+    ExportOpml,
+    TogglePlayerScreen,
+    ClosePlayerScreen,
+    SetSleepMinutes { mins: u64 },
+    SetSleepEndOfEp,
+    SetCustomSpeedText { text: str },
+    ApplyCustomSpeed,
+}
+
+pub enum NetJob {
+    Download { url: str, dest: str },
+    ResolveAndPlay { url: str, start_sec: f64, speed: f64 },
+}
+
+pub struct ResolvedAudio {
+    pub url: str
+    pub start_sec: f64
+    pub speed: f64
+}
+
+pub struct DiscoverResult {
+    pub title: str
+    pub author: str
+    pub feed_url: str
+    pub category: str
+    pub artwork_url: str
+    pub image_id: ui.ImageId = ui.ImageId.none()
+}
+
+pub struct Podcast {
+    pub id: u64
+    pub title: str
+    pub author: str
+    pub category: str
+    pub description: str
+    pub feed_url: str
+    pub image_id: ui.ImageId = ui.ImageId.none()
+}
+
+pub struct Episode {
+    pub id: u64
+    pub podcast_id: u64
+    pub title: str
+    pub pub_date: str
+    pub summary: str
+    pub duration_sec: u64
+    pub position_sec: u64
+    pub played: bool
+    pub in_inbox: bool
+    pub favorite: bool
+    pub downloaded: bool
+    pub download_pending: bool = false
+    pub size_mb: u64
+    pub last_played_seq: u64
+    pub audio_url: str = ""
+    pub artwork_url: str = ""
+    pub image_id: ui.ImageId = ui.ImageId.none()
+}
+
+pub struct AppState {
+    pub nav: NavTab = .Inbox
+    pub filter: EpisodeFilter = .All
+    pub sort: EpisodeSort = .Newest
+    pub theme: ThemeMode = .Dark
+    pub selected_podcast_id: Option<u64> = .None
+    pub inspected_id: Option<u64> = .None
+    pub current_id: Option<u64> = .Some(0)
+    pub is_playing: bool = false
+    pub timer_armed: bool = false
+    pub volume: f32 = 1.0
+    pub muted: bool = false
+    pub speed_idx: u64 = 1
+    pub sleep_idx: u64 = 0
+    pub skip_back_sec: u64 = 15
+    pub skip_fwd_sec: u64 = 30
+    pub auto_advance: bool = true
+    pub remove_finished: bool = true
+    pub auto_delete_downloads: bool = false
+    pub skip_silence: bool = false
+    pub silence_skipped_sec: u64 = 0
+    pub play_seq: u64 = 1
+    pub status_text: str = "Ready — click Play to stream a live episode MP3"
+    pub last_error: Option<str> = .None
+    pub podcasts: Vec<Podcast> = []
+    pub episodes: Vec<Episode> = []
+    pub queue: Vec<u64> = []
+    pub search_query: str = ""
+    pub search_results: Vec<DiscoverResult> = []
+    pub search_pending: bool = false
+    pub search_status: str = "Search millions of free podcasts via iTunes or paste an RSS feed URL"
+    pub pending_feed_ids: Vec<u64> = []
+    pub pending_download_ids: Vec<u64> = []
+    pub pending_poll_count: u64 = 0
+    pub refreshing_all: bool = false
+    pub brand_image_id: ui.ImageId = ui.ImageId.none()
+    pub episode_query: str = ""
+    pub show_player_screen: bool = false
+    pub sleep_remaining_sec: u64 = 0
+    pub sleep_end_of_ep: bool = false
+    pub custom_speed: f32 = 1.0
+    pub custom_speed_text: str = "1.0"
+    pub state_dirty: bool = false
+}
+
+pub fn theme_label(mode: ThemeMode) -> str {
+    match mode {
+        .Dark => "Dark",
+        .Light => "Light",
+        .System => "System",
+    }
+}
+
+pub fn sort_label(sort: EpisodeSort) -> str {
+    match sort {
+        .Newest => "Newest",
+        .Oldest => "Oldest",
+        .Duration => "Duration",
+        .UnplayedFirst => "Unplayed",
+    }
+}
+
+pub fn speed_value(idx: u64) -> f32 {
+    match idx {
+        0 => 0.75,
+        1 => 1.0,
+        2 => 1.25,
+        3 => 1.5,
+        4 => 1.75,
+        _ => 2.0,
+    }
+}
+
+pub fn speed_label(idx: u64) -> str {
+    match idx {
+        0 => "0.75x",
+        1 => "1.0x",
+        2 => "1.25x",
+        3 => "1.5x",
+        4 => "1.75x",
+        _ => "2.0x",
+    }
+}
+
+pub fn effective_speed(s: AppState) -> f32 {
+    if s.custom_speed >= 0.25 && s.custom_speed <= 4.0 {
+        s.custom_speed
+    } else {
+        speed_value(s.speed_idx)
+    }
+}
+
+pub fn effective_volume(s: AppState) -> f32 {
+    if s.muted { 0.0 } else { s.volume }
+}
+
+pub fn format_speed_label(spd: f32) -> str {
+    let hundredths = ((spd * 100.0) + 0.5).to_u64()
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    if frac == 0 {
+        "${whole}.0x"
+    } else if frac % 10 == 0 {
+        let d = frac / 10
+        "${whole}.${d}x"
+    } else if frac < 10 {
+        "${whole}.0${frac}x"
+    } else {
+        "${whole}.${frac}x"
+    }
+}
+
+pub fn sleep_label(idx: u64) -> str {
+    match idx {
+        1 => "15m",
+        2 => "30m",
+        3 => "60m",
+        4 => "End Ep",
+        _ => "Off",
+    }
+}
+
+pub fn sleep_button_label(s: AppState) -> str {
+    if s.sleep_end_of_ep {
+        "Sleep: End Ep"
+    } else if s.sleep_remaining_sec > 0 {
+        let mins = s.sleep_remaining_sec / 60
+        let secs = s.sleep_remaining_sec % 60
+        let sp = if secs < 10 { "0$secs" } else { "$secs" }
+        "Sleep $mins:$sp"
+    } else {
+        "Sleep"
+    }
+}
+
+pub fn format_time(total_sec: u64) -> str {
+    let h = total_sec / 3600
+    let m = (total_sec % 3600) / 60
+    let s = total_sec % 60
+    let sp = if s < 10 { "0$s" } else { "$s" }
+    if h > 0 {
+        let mp = if m < 10 { "0$m" } else { "$m" }
+        "$h:$mp:$sp"
+    } else {
+        "$m:$sp"
+    }
+}
+
+pub fn format_duration_short(total_sec: u64) -> str {
+    let h = total_sec / 3600
+    let m = (total_sec % 3600) / 60
+    if h > 0 {
+        "${h}h ${m}m"
+    } else if m > 0 {
+        "${m}m"
+    } else {
+        "${total_sec}s"
+    }
+}
+
+pub fn artwork_monogram(title: str) -> str {
+    let words = title.trim().split(" ")
+    if words.is_empty() { return "BC" }
+    let out: str = ""
+    for w in words {
+        let t = w.trim()
+        if t.is_empty() { continue }
+        let b = t.byte(0)
+        if b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' {
+            let ch = t[0..1]
+            out.push(ch)
+            if out.len() >= 2 { return out }
+        }
+    }
+    if out.is_empty() { "BC" } else { out }
+}
+
+pub fn find_episode_index(s: AppState, id: u64) -> Option<u64> {
+    for i in 0..s.episodes.len() {
+        if s.episodes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn find_podcast_index(s: AppState, id: u64) -> Option<u64> {
+    for i in 0..s.podcasts.len() {
+        if s.podcasts[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn queue_contains(s: AppState, id: u64) -> bool {
+    for qid in s.queue {
+        if qid == id { return true }
+    }
+    false
+}
+
+pub fn queue_remove(mut s: AppState, id: u64) {
+    let next = [qid for qid in s.queue if qid != id]
+    s.queue = move next
+}
+
+pub fn queue_push_front(mut s: AppState, id: u64) {
+    let next: Vec<u64> = [id]
+    for qid in s.queue {
+        if qid != id { next.push(qid) }
+    }
+    s.queue = move next
+}
+
+pub fn inbox_count(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ep in s.episodes {
+        if ep.in_inbox && !ep.played { n += 1 }
+    }
+    n
+}
+
+pub fn downloaded_count(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ep in s.episodes {
+        if ep.downloaded { n += 1 }
+    }
+    n
+}
+
+pub fn pending_downloads_count(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ep in s.episodes {
+        if ep.download_pending { n += 1 }
+    }
+    n
+}
+
+pub fn downloaded_mb(s: AppState) -> u64 {
+    let total: u64 = 0
+    for ep in s.episodes {
+        if ep.downloaded { total += ep.size_mb }
+    }
+    total
+}
+
+pub fn podcast_unread(s: AppState, podcast_id: u64) -> u64 {
+    let n: u64 = 0
+    for ep in s.episodes {
+        if ep.podcast_id == podcast_id && !ep.played { n += 1 }
+    }
+    n
+}
+
+pub fn podcast_title(s: AppState, podcast_id: u64) -> str {
+    if find_podcast_index(s, podcast_id) is .Some(i) {
+        s.podcasts[i].title.clone()
+    } else {
+        "Podcast"
+    }
+}
+
+pub fn podcast_subscribed_url(s: AppState, url: str) -> bool {
+    for p in s.podcasts {
+        if p.feed_url == url { return true }
+    }
+    false
+}
+
+pub fn podcast_image_id(s: AppState, podcast_id: u64) -> ui.ImageId {
+    if find_podcast_index(s, podcast_id) is .Some(i) {
+        s.podcasts[i].image_id
+    } else {
+        ui.ImageId.none()
+    }
+}
+
+pub fn episode_image_id(s: AppState, ep: Episode) -> ui.ImageId {
+    if !ep.image_id.is_none() {
+        ep.image_id
+    } else {
+        podcast_image_id(s, ep.podcast_id)
+    }
+}
+
+/// Returns the local download filename for an episode based on its audio URL extension.
+pub fn episode_download_path(ep: Episode) -> str {
+    let u = ep.audio_url
+    let q = u.find("?") catch { NotFound { .. } => u.len() }
+    let clean = u[0..q]
+    let ext = if clean.ends_with(".flac") {
+        "flac"
+    } else if clean.ends_with(".m4a") {
+        "m4a"
+    } else if clean.ends_with(".ogg") {
+        "ogg"
+    } else if clean.ends_with(".opus") {
+        "opus"
+    } else {
+        "mp3"
+    }
+    "ep_${ep.id}.$ext"
+}

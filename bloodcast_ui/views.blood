@@ -1,0 +1,870 @@
+namespace bloodcast_ui
+
+priv fn sorted_episode_indices(s: AppState) -> Vec<u64> {
+    let idx: Vec<u64> = [i for i in 0..s.episodes.len()]
+    let n = idx.len()
+    if n <= 1 { return idx }
+    match s.sort {
+        .Newest => idx,
+        .Oldest => {
+            let rev: Vec<u64> = []
+            for k in 0..n {
+                rev.push(idx[n - 1 - k])
+            }
+            rev
+        }
+        .Duration => {
+            let out = idx.clone()
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    if s.episodes[out[j]].duration_sec > s.episodes[out[i]].duration_sec {
+                        let tmp = out[i]
+                        out[i] = out[j]
+                        out[j] = tmp
+                    }
+                }
+            }
+            out
+        }
+        .UnplayedFirst => {
+            let out: Vec<u64> = []
+            for i in idx {
+                if !s.episodes[i].played { out.push(i) }
+            }
+            for i in idx {
+                if s.episodes[i].played { out.push(i) }
+            }
+            out
+        }
+    }
+}
+
+priv fn draw_timestamp_chips(mut v: ui.View<Msg>, key: str, summary: str, mode: ThemeMode) {
+    let stamps = extract_timestamps(summary)
+    if stamps.is_empty() { return }
+    let t = ui_theme(mode)
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_muted(mode)),
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD, explicit_face: true },
+    })
+    v.col("${key}_ts_wrap", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("${key}_ts_lbl", "JUMP TO TIMESTAMP", lbl_st)
+        v.row("${key}_ts_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            for ti in 0..stamps.len() {
+                let (label, sec) = stamps[ti].clone()
+                ui.kit.button(
+                    mut v,
+                    "${key}_ts_$ti",
+                    label,
+                    ui.kit.ButtonStyle { kind: .Secondary, size: .Sm },
+                    t,
+                    Msg.SeekTo { sec },
+                )
+            }
+        }
+    }
+}
+
+priv fn draw_episode_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    ep: Episode,
+    pod_name: str,
+    ep_art_id: ui.ImageId,
+    in_queue: bool,
+    is_current: bool,
+    is_playing: bool,
+    is_inspected: bool,
+    queue_pos: Option<u64>,
+    show_dismiss: bool,
+    mode: ThemeMode,
+) {
+    let t = ui_theme(mode)
+    let card_st = v.style(ui.Style {
+        bg: .Some(if is_inspected { c_crimson_soft() } else if is_current { c_elevated(mode) } else { c_card(mode) }),
+        hover_bg: .Some(c_elevated(mode)),
+        border: .Some(if is_inspected || is_current { c_crimson() } else { c_border(mode) }),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: insets_xy(12.0, 10.0),
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(if is_current { c_crimson_bright() } else { c_muted(mode) }),
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true },
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(if ep.played { c_muted(mode) } else { c_text(mode) }),
+        font: ui.Font { size_pt: 13.5, face: ui.FACE_BOLD, explicit_face: true },
+    })
+    let sum_st = v.style(ui.Style {
+        color: .Some(c_muted(mode)),
+        font: ui.Font { size_pt: 11.5 },
+    })
+    let badge_ok = v.style(ui.Style {
+        color: .Some(c_emerald()),
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD, explicit_face: true },
+    })
+    let badge_wait = v.style(ui.Style {
+        color: .Some(c_amber()),
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD, explicit_face: true },
+    })
+    let remaining = if ep.duration_sec > ep.position_sec && !ep.played {
+        format_duration_short(ep.duration_sec - ep.position_sec)
+    } else {
+        format_duration_short(ep.duration_sec)
+    }
+    let meta_line = "$pod_name  •  ${ep.pub_date}  •  $remaining"
+    let dl_label = if ep.download_pending {
+        "Saving..."
+    } else if ep.downloaded {
+        "Saved"
+    } else {
+        "DL"
+    }
+
+    v.col(key, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.on_click(Msg.InspectEpisode { id: ep.id })
+        v.row("${key}_top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.row("${key}_hit", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.on_click(Msg.InspectEpisode { id: ep.id })
+                draw_artwork(mut v, "${key}_art", pod_name, ep.podcast_id, 48.0, ep_art_id)
+                v.col("${key}_info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.row("${key}_meta_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.text("${key}_meta", meta_line, meta_st)
+                        if ep.download_pending { v.text("${key}_dlp", "Downloading", badge_wait) }
+                        if ep.downloaded { v.text("${key}_dl", "Offline", badge_ok) }
+                        if ep.played { v.text("${key}_pl", "Played", badge_ok) }
+                    }
+                    v.text("${key}_t", ep.title, title_st)
+                    v.text("${key}_s", ep.summary, sum_st)
+                }
+            }
+            v.row("${key}_acts", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                if queue_pos is .Some(pos) {
+                    ui.kit.button(mut v, "${key}_tp", "Top", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.MoveQueueTop { pos })
+                    ui.kit.button(mut v, "${key}_up", "Up", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.MoveQueueUp { pos })
+                    ui.kit.button(mut v, "${key}_dn", "Dn", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.MoveQueueDown { pos })
+                } else {
+                    ui.kit.button(mut v, "${key}_nx", "Next", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.PlayNext { id: ep.id })
+                }
+                if show_dismiss {
+                    ui.kit.button(mut v, "${key}_dis", "Done", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.DismissInbox { id: ep.id })
+                }
+                ui.kit.button(
+                    mut v,
+                    "${key}_fav",
+                    if ep.favorite { "Fav*" } else { "Fav" },
+                    ui.kit.ButtonStyle { kind: if ep.favorite { .Danger } else { .Ghost }, size: .Sm },
+                    t,
+                    Msg.ToggleFavorite { id: ep.id },
+                )
+                ui.kit.button(
+                    mut v,
+                    "${key}_q",
+                    if in_queue { "Q'd" } else { "+Q" },
+                    ui.kit.ButtonStyle { kind: if in_queue { .Secondary } else { .Ghost }, size: .Sm },
+                    t,
+                    Msg.ToggleQueue { id: ep.id },
+                )
+                ui.kit.button(
+                    mut v,
+                    "${key}_dlb",
+                    dl_label,
+                    ui.kit.ButtonStyle { kind: if ep.downloaded || ep.download_pending { .Secondary } else { .Ghost }, size: .Sm },
+                    t,
+                    Msg.ToggleDownload { id: ep.id },
+                )
+                ui.kit.button(
+                    mut v,
+                    "${key}_play",
+                    if is_playing { "Pause" } else { "Play" },
+                    ui.kit.ButtonStyle { kind: if is_current { .Primary } else { .Secondary }, size: .Sm },
+                    t,
+                    Msg.PlayEpisode { id: ep.id },
+                )
+            }
+        }
+        if ep.position_sec > 0 && !ep.played && ep.duration_sec > 0 {
+            let pct = ep.position_sec.to_f32() / ep.duration_sec.to_f32()
+            ui.kit.progress_bar(mut v, "${key}_prog", pct, 240.0, t)
+        }
+    }
+}
+
+priv fn draw_inspector(mut v: ui.View<Msg>, s: AppState, ep: Episode) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_sidebar(mode)),
+        border: .Some(c_border(mode)),
+        border_w: 1.0,
+        pad: insets_all(16.0),
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_crimson_bright()),
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_BOLD, explicit_face: true },
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(c_text(mode)),
+        font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, explicit_face: true },
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(c_muted(mode)),
+        font: ui.Font { size_pt: 11.5 },
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(c_text(mode)),
+        font: ui.Font { size_pt: 12.0 },
+    })
+    let pod_name = podcast_title(s, ep.podcast_id)
+    let is_cur = s.current_id == .Some(ep.id)
+    let is_pl = is_cur && s.is_playing
+    let in_q = queue_contains(s, ep.id)
+
+    v.scroll("inspector", ui.Box { style: panel_st, w: .Fixed(276.0), h: .Fill, gap: 10.0 }) { mut v =>
+        v.row("insp_hd", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("insp_lbl", "EPISODE INSPECTOR", lbl_st)
+            ui.kit.button(mut v, "insp_close", "X", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.CloseInspector)
+        }
+        draw_artwork(mut v, "insp_art", pod_name, ep.podcast_id, 88.0, episode_image_id(s, ep))
+        v.text("insp_pod", pod_name, lbl_st)
+        v.text("insp_title", ep.title, title_st)
+        v.text("insp_meta", "${ep.pub_date}  •  ${format_duration_short(ep.duration_sec)}  •  ${ep.size_mb} MB", meta_st)
+        v.text("insp_sum", ep.summary, body_st)
+        draw_timestamp_chips(mut v, "insp", ep.summary, mode)
+        v.row("insp_acts1", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            ui.kit.button(
+                mut v,
+                "insp_play",
+                if is_pl { "Pause" } else { "Play" },
+                ui.kit.ButtonStyle { kind: .Primary, size: .Md },
+                t,
+                Msg.PlayEpisode { id: ep.id },
+            )
+            ui.kit.button(
+                mut v,
+                "insp_nx",
+                "Play Next",
+                ui.kit.ButtonStyle { kind: .Secondary, size: .Md },
+                t,
+                Msg.PlayNext { id: ep.id },
+            )
+        }
+        v.row("insp_acts2", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            ui.kit.button(
+                mut v,
+                "insp_q",
+                if in_q { "In Queue" } else { "+ Queue" },
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
+                t,
+                Msg.ToggleQueue { id: ep.id },
+            )
+            ui.kit.button(
+                mut v,
+                "insp_dl",
+                if ep.download_pending { "Saving..." } else if ep.downloaded { "Delete DL" } else { "Download" },
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
+                t,
+                Msg.ToggleDownload { id: ep.id },
+            )
+            ui.kit.button(
+                mut v,
+                "insp_done",
+                if ep.played { "Unplayed" } else { "Played" },
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
+                t,
+                Msg.TogglePlayed { id: ep.id },
+            )
+        }
+        if ep.in_inbox {
+            ui.kit.button(mut v, "insp_arch", "Archive from Inbox", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.DismissInbox { id: ep.id })
+        }
+    }
+}
+
+priv fn draw_error_banner(mut v: ui.View<Msg>, err: str, mode: ThemeMode) {
+    let t = ui_theme(mode)
+    let st = v.style(ui.Style {
+        bg: .Some(c_crimson_soft()),
+        border: .Some(c_crimson()),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: insets_xy(12.0, 8.0),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(c_crimson_bright()),
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true },
+    })
+    v.row("err_banner", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("err_txt", err, txt_st)
+        v.row("err_acts", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "err_retry", "Retry", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, t, Msg.RetryLastError)
+            ui.kit.button(mut v, "err_dim", "Dismiss", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.ClearError)
+        }
+    }
+}
+
+priv fn draw_inbox(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    v.row("in_hd_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        draw_header(mut v, "hd_inbox", "Inbox", "${inbox_count(s)} new episodes waiting to triage", mode)
+        if inbox_count(s) > 0 {
+            ui.kit.button(mut v, "in_arch_all", "Archive All", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.ArchiveAllInbox)
+        }
+    }
+    let shown: u64 = 0
+    for ep in s.episodes {
+        if !ep.in_inbox || ep.played { continue }
+        shown += 1
+        let is_cur = s.current_id == .Some(ep.id)
+        draw_episode_card(
+            mut v,
+            "in_${ep.id}",
+            ep,
+            podcast_title(s, ep.podcast_id),
+            episode_image_id(s, ep),
+            queue_contains(s, ep.id),
+            is_cur,
+            is_cur && s.is_playing,
+            s.inspected_id == .Some(ep.id),
+            .None,
+            true,
+            mode,
+        )
+    }
+    if shown == 0 {
+        let empty_st = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 14.0 } })
+        v.text("in_empty", "Inbox zero! Refresh feeds or browse Discover to add more shows.", empty_st)
+    }
+}
+
+priv fn draw_queue(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    v.row("q_hd_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        draw_header(mut v, "hd_q", "Queue", "${s.queue.len()} episodes lined up", mode)
+        ui.kit.button(mut v, "q_clear", "Clear Played", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.ClearPlayedFromQueue)
+    }
+    if s.queue.is_empty() {
+        let empty_st = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 14.0 } })
+        v.text("q_empty", "Your queue is empty. Click \"+Q\" or \"Next\" on any episode.", empty_st)
+        return
+    }
+    for qi in 0..s.queue.len() {
+        let qid = s.queue[qi]
+        if find_episode_index(s, qid) is .Some(idx) {
+            let ep = s.episodes[idx]
+            let is_cur = s.current_id == .Some(ep.id)
+            draw_episode_card(
+                mut v,
+                "q_${ep.id}",
+                ep,
+                podcast_title(s, ep.podcast_id),
+                episode_image_id(s, ep),
+                true,
+                is_cur,
+                is_cur && s.is_playing,
+                s.inspected_id == .Some(ep.id),
+                .Some(qi),
+                false,
+                mode,
+            )
+        }
+    }
+}
+
+priv fn draw_subscriptions(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    if s.selected_podcast_id is .Some(pid) {
+        if find_podcast_index(s, pid) is .Some(pi) {
+            let pod = s.podcasts[pi]
+            v.row("sub_back_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("sub_l_acts", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    ui.kit.button(mut v, "sub_back", "< All Shows", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.ClearPodcastFilter)
+                    ui.kit.button(mut v, "sub_ref1", "Refresh All", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.RefreshAllFeeds)
+                    ui.kit.button(mut v, "sub_mall", "Mark All Played", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.MarkAllPlayed { podcast_id: .Some(pid) })
+                }
+                ui.kit.button(mut v, "sub_unsub", "Unsubscribe", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, t, Msg.UnsubscribePodcast { podcast_id: pid })
+            }
+            v.row("sub_hero", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                draw_artwork(mut v, "sub_hero_art", pod.title, pod.id, 78.0, pod.image_id)
+                draw_header(mut v, "sub_hero_hd", pod.title, "${pod.author}  •  ${pod.category}  •  ${podcast_unread(s, pod.id)} unread", mode)
+            }
+            for ep in s.episodes {
+                if ep.podcast_id != pid { continue }
+                let is_cur = s.current_id == .Some(ep.id)
+                draw_episode_card(
+                    mut v,
+                    "subep_${ep.id}",
+                    ep,
+                    pod.title,
+                    episode_image_id(s, ep),
+                    queue_contains(s, ep.id),
+                    is_cur,
+                    is_cur && s.is_playing,
+                    s.inspected_id == .Some(ep.id),
+                    .None,
+                    false,
+                    mode,
+                )
+            }
+            return
+        }
+    }
+    v.row("subs_hd_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        draw_header(mut v, "hd_subs", "Subscriptions", "${s.podcasts.len()} podcasts followed", mode)
+        ui.kit.button(mut v, "subs_ref", if s.refreshing_all { "Refreshing..." } else { "Refresh All" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.RefreshAllFeeds)
+    }
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_card(mode)),
+        hover_bg: .Some(c_elevated(mode)),
+        border: .Some(c_border(mode)),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: insets_all(12.0),
+    })
+    let title_st = v.style(ui.Style { color: .Some(c_text(mode)), font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let meta_st = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 12.0 } })
+    let badge_st = v.style(ui.Style { color: .Some(c_crimson_bright()), font: ui.Font { size_pt: 11.5, face: ui.FACE_BOLD, explicit_face: true } })
+    for p in s.podcasts {
+        let unread = podcast_unread(s, p.id)
+        v.row("pod_${p.id}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.on_click(Msg.FilterPodcast { podcast_id: p.id })
+            draw_artwork(mut v, "pod_art_${p.id}", p.title, p.id, 56.0, p.image_id)
+            v.col("pod_info_${p.id}", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                v.text("pod_t_${p.id}", p.title, title_st)
+                v.text("pod_a_${p.id}", "${p.author}  •  ${p.category}", meta_st)
+                v.text("pod_d_${p.id}", p.description, meta_st)
+            }
+            v.text("pod_u_${p.id}", "$unread unread", badge_st)
+        }
+    }
+}
+
+priv fn draw_episodes(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    v.row("eps_hd_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        draw_header(mut v, "hd_eps", "Episodes", "${s.episodes.len()} total across your library", mode)
+        ui.kit.button(mut v, "eps_mall", "Mark All Played", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.MarkAllPlayed { podcast_id: .None })
+    }
+    v.row("eps_bar", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        ui.kit.button(mut v, "f_all", "All", ui.kit.ButtonStyle { kind: if s.filter == .All { .Primary } else { .Ghost }, size: .Sm }, t, Msg.SelectFilter { filter: .All })
+        ui.kit.button(mut v, "f_un", "Unplayed", ui.kit.ButtonStyle { kind: if s.filter == .Unplayed { .Primary } else { .Ghost }, size: .Sm }, t, Msg.SelectFilter { filter: .Unplayed })
+        ui.kit.button(mut v, "f_dl", "Offline", ui.kit.ButtonStyle { kind: if s.filter == .Downloaded { .Primary } else { .Ghost }, size: .Sm }, t, Msg.SelectFilter { filter: .Downloaded })
+        ui.kit.button(mut v, "f_fav", "Favs", ui.kit.ButtonStyle { kind: if s.filter == .Favorites { .Primary } else { .Ghost }, size: .Sm }, t, Msg.SelectFilter { filter: .Favorites })
+        v.field("ep_q", "Fuzzy search...", s.episode_query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 } }, { move q => Msg.SetEpisodeQuery { query: move q } })
+    }
+    v.row("eps_sort_bar", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        let sl = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true } })
+        v.text("sort_lbl", "Sort:", sl)
+        ui.kit.button(mut v, "s_new", "Newest", ui.kit.ButtonStyle { kind: if s.sort == .Newest { .Secondary } else { .Ghost }, size: .Sm }, t, Msg.SelectSort { sort: .Newest })
+        ui.kit.button(mut v, "s_old", "Oldest", ui.kit.ButtonStyle { kind: if s.sort == .Oldest { .Secondary } else { .Ghost }, size: .Sm }, t, Msg.SelectSort { sort: .Oldest })
+        ui.kit.button(mut v, "s_dur", "Duration", ui.kit.ButtonStyle { kind: if s.sort == .Duration { .Secondary } else { .Ghost }, size: .Sm }, t, Msg.SelectSort { sort: .Duration })
+        ui.kit.button(mut v, "s_unp", "Unplayed First", ui.kit.ButtonStyle { kind: if s.sort == .UnplayedFirst { .Secondary } else { .Ghost }, size: .Sm }, t, Msg.SelectSort { sort: .UnplayedFirst })
+    }
+    let ordered = sorted_episode_indices(s)
+    for i in ordered {
+        let ep = s.episodes[i]
+        let ok = match s.filter {
+            .All => true,
+            .Unplayed => !ep.played,
+            .Downloaded => ep.downloaded || ep.download_pending,
+            .Favorites => ep.favorite,
+        }
+        if !ok { continue }
+        let pod_name = podcast_title(s, ep.podcast_id)
+        if !fuzzy_match_episode(s.episode_query, ep.title, pod_name) { continue }
+        let is_cur = s.current_id == .Some(ep.id)
+        draw_episode_card(
+            mut v,
+            "ep_${ep.id}",
+            ep,
+            pod_name,
+            episode_image_id(s, ep),
+            queue_contains(s, ep.id),
+            is_cur,
+            is_cur && s.is_playing,
+            s.inspected_id == .Some(ep.id),
+            .None,
+            false,
+            mode,
+        )
+    }
+}
+
+priv fn draw_downloads(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    let pend = pending_downloads_count(s)
+    let sub = if pend > 0 {
+        "${downloaded_count(s)} offline  •  $pend downloading  •  ${downloaded_mb(s)} MB"
+    } else {
+        "${downloaded_count(s)} episodes offline  •  ${downloaded_mb(s)} MB"
+    }
+    draw_header(mut v, "hd_dl", "Downloads", sub, mode)
+    for ep in s.episodes {
+        if !ep.downloaded && !ep.download_pending { continue }
+        let is_cur = s.current_id == .Some(ep.id)
+        draw_episode_card(
+            mut v,
+            "dl_${ep.id}",
+            ep,
+            podcast_title(s, ep.podcast_id),
+            episode_image_id(s, ep),
+            queue_contains(s, ep.id),
+            is_cur,
+            is_cur && s.is_playing,
+            s.inspected_id == .Some(ep.id),
+            .None,
+            false,
+            mode,
+        )
+    }
+}
+
+priv fn draw_history(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    draw_header(mut v, "hd_hist", "History", "Recently played episodes", mode)
+    let count: u64 = 0
+    for ep in s.episodes {
+        if ep.last_played_seq == 0 && !ep.played { continue }
+        count += 1
+        let is_cur = s.current_id == .Some(ep.id)
+        draw_episode_card(
+            mut v,
+            "hi_${ep.id}",
+            ep,
+            podcast_title(s, ep.podcast_id),
+            episode_image_id(s, ep),
+            queue_contains(s, ep.id),
+            is_cur,
+            is_cur && s.is_playing,
+            s.inspected_id == .Some(ep.id),
+            .None,
+            false,
+            mode,
+        )
+    }
+    if count == 0 {
+        let empty_st = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 14.0 } })
+        v.text("hi_empty", "No playback history yet.", empty_st)
+    }
+}
+
+priv fn draw_discover(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    draw_header(mut v, "hd_disc", "Discover", s.search_status, mode)
+    v.row("disc_search", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.field("disc_q", "Search iTunes or paste https://... RSS URL", s.search_query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 } }, { move q => Msg.SetSearchQuery { query: move q } })
+        ui.kit.button(mut v, "disc_go", if s.search_pending { "Searching..." } else { "Search" }, ui.kit.ButtonStyle { kind: .Primary, size: .Md }, t, Msg.RunSearch)
+    }
+    v.row("disc_chips", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        ui.kit.button(mut v, "qt_tech", "Technology", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.QuickTopic { topic: "technology" })
+        ui.kit.button(mut v, "qt_sci", "Science", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.QuickTopic { topic: "science" })
+        ui.kit.button(mut v, "qt_hist", "History", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.QuickTopic { topic: "history" })
+        ui.kit.button(mut v, "qt_news", "News", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.QuickTopic { topic: "news" })
+    }
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_card(mode)),
+        border: .Some(c_border(mode)),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: insets_all(12.0),
+    })
+    let title_st = v.style(ui.Style { color: .Some(c_text(mode)), font: ui.Font { size_pt: 14.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let meta_st = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 12.0 } })
+    for i in 0..s.search_results.len() {
+        let item = s.search_results[i]
+        let subbed = podcast_subscribed_url(s, item.feed_url)
+        v.row("dr_$i", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            draw_artwork(mut v, "dr_art_$i", item.title, i, 52.0, item.image_id)
+            v.col("dr_info_$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                v.text("dr_t_$i", item.title, title_st)
+                v.text("dr_a_$i", "${item.author}  •  ${item.category}", meta_st)
+            }
+            ui.kit.button(
+                mut v,
+                "dr_sub_$i",
+                if subbed { "Subscribed" } else { "+ Subscribe" },
+                ui.kit.ButtonStyle { kind: if subbed { .Secondary } else { .Primary }, size: .Sm },
+                t,
+                Msg.SubscribeResult { index: i },
+            )
+        }
+    }
+}
+
+priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    draw_header(mut v, "hd_set", "Settings", "Playback preferences, theme, feeds & OPML backup", mode)
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_card(mode)),
+        border: .Some(c_border(mode)),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: insets_all(16.0),
+    })
+    let lbl_st = v.style(ui.Style { color: .Some(c_text(mode)), font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true } })
+    let sub_st = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 12.0 } })
+
+    v.col("set_playback", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.row("set_theme_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("set_th_l", "Appearance", lbl_st)
+            ui.kit.button(mut v, "set_th_btn", "Theme: ${theme_label(s.theme)}", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.CycleTheme)
+        }
+        v.row("set_aa", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("set_aa_l", "Auto-advance to next queued episode", lbl_st)
+            ui.kit.switch(mut v, "set_aa_sw", "", s.auto_advance, Msg.ToggleAutoAdvance, t)
+        }
+        v.row("set_rm", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("set_rm_l", "Remove finished episodes from queue", lbl_st)
+            ui.kit.switch(mut v, "set_rm_sw", "", s.remove_finished, Msg.ToggleRemoveFinished, t)
+        }
+        v.row("set_ad", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("set_ad_l", "Auto-delete downloaded file after playing", lbl_st)
+            ui.kit.switch(mut v, "set_ad_sw", "", s.auto_delete_downloads, Msg.ToggleAutoDeleteDownloads, t)
+        }
+        v.row("set_ss", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.col("set_ss_c", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("set_ss_l", "Skip Silence", lbl_st)
+                v.text("set_ss_s", "Session saved: ${s.silence_skipped_sec}s", sub_st)
+            }
+            ui.kit.switch(mut v, "set_ss_sw", "", s.skip_silence, Msg.ToggleSkipSilence, t)
+        }
+        v.row("set_skips", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "set_sb", "Skip Back: ${s.skip_back_sec}s", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.CycleSkipBack)
+            ui.kit.button(mut v, "set_sf", "Skip Fwd: ${s.skip_fwd_sec}s", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.CycleSkipForward)
+            ui.kit.button(mut v, "set_spd", "Speed: ${format_speed_label(effective_speed(s))}", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.CycleSpeed)
+        }
+    }
+
+    v.col("set_data", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.text("set_data_l", "Library & AntennaPod OPML Sync", lbl_st)
+        v.row("set_data_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "set_ref", "Refresh All Feeds", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, t, Msg.RefreshAllFeeds)
+            ui.kit.button(mut v, "set_imp", "Import OPML...", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.ImportOpml)
+            ui.kit.button(mut v, "set_exp", "Export OPML...", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.ExportOpml)
+        }
+        v.text("set_ver", "BloodCast v0.4.0  •  Blood 0.0.28 + Media Foundation  •  Full KV Persistence", sub_st)
+    }
+}
+
+priv fn draw_main_content(mut v: ui.View<Msg>, s: AppState) {
+    v.scroll("main_scroll", ui.Box { w: .Fill, h: .Fill, pad: insets_all(20.0), gap: 12.0 }) { mut v =>
+        if s.last_error is .Some(err) {
+            draw_error_banner(mut v, err, s.theme)
+        }
+        match s.nav {
+            .Inbox => draw_inbox(mut v, s),
+            .Queue => draw_queue(mut v, s),
+            .Subscriptions => draw_subscriptions(mut v, s),
+            .Episodes => draw_episodes(mut v, s),
+            .Downloads => draw_downloads(mut v, s),
+            .History => draw_history(mut v, s),
+            .Discover => draw_discover(mut v, s),
+            .Settings => draw_settings(mut v, s),
+        }
+    }
+}
+
+priv fn draw_now_playing(mut v: ui.View<Msg>, s: AppState, ep: Episode) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    let bg_st = v.style(ui.Style { bg: .Some(c_bg(mode)), pad: insets_all(24.0) })
+    let pod_st = v.style(ui.Style { color: .Some(c_crimson_bright()), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let title_st = v.style(ui.Style { color: .Some(c_text(mode)), font: ui.Font { size_pt: 22.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let meta_st = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 12.0 } })
+    let pod_name = podcast_title(s, ep.podcast_id)
+    let dur = if ep.duration_sec > 0 { ep.duration_sec } else { 1 }
+    let vol_pct = (effective_volume(s) * 100.0 + 0.5).to_u64()
+
+    v.scroll("np_root", ui.Box { style: bg_st, w: .Fill, h: .Fill, gap: 14.0, align: .Center }) { mut v =>
+        v.row("np_top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("np_hdr", "NOW PLAYING", pod_st)
+            ui.kit.button(mut v, "np_close", "Back to Library", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.ClosePlayerScreen)
+        }
+        draw_artwork(mut v, "np_art", pod_name, ep.podcast_id, 176.0, episode_image_id(s, ep))
+        v.text("np_pod", pod_name, pod_st)
+        v.text("np_title", ep.title, title_st)
+        v.text("np_status", s.status_text, meta_st)
+        v.row("np_scrub", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.text("np_pos", format_time(ep.position_sec), meta_st)
+            ui.kit.slider(
+                mut v,
+                "np_sl",
+                "Seek",
+                ep.position_sec.to_f32(),
+                ui.kit.SliderSpec { min: 0.0, max: dur.to_f32(), step: 1.0, width: 340.0, disabled: ep.duration_sec == 0 },
+                t,
+                { val => Msg.SeekTo { sec: val.to_u64() } },
+            )
+            v.text("np_dur", format_time(ep.duration_sec), meta_st)
+        }
+        v.row("np_ctrl", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "np_back", "-${s.skip_back_sec}s", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, t, Msg.SkipBack)
+            ui.kit.button(mut v, "np_play", if s.is_playing { "Pause" } else { "Play" }, ui.kit.ButtonStyle { kind: .Primary, size: .Lg }, t, Msg.TogglePlay)
+            ui.kit.button(mut v, "np_fwd", "+${s.skip_fwd_sec}s", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, t, Msg.SkipForward)
+        }
+        v.row("np_vol_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "np_mute", if s.muted { "Muted" } else { "Vol $vol_pct%" }, ui.kit.ButtonStyle { kind: if s.muted { .Danger } else { .Ghost }, size: .Sm }, t, Msg.ToggleMute)
+            ui.kit.slider(
+                mut v,
+                "np_vol",
+                "Volume",
+                effective_volume(s),
+                ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.05, width: 140.0, disabled: false },
+                t,
+                { vol => Msg.SetVolume { vol } },
+            )
+        }
+        v.row("np_spd_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "np_spd_c", format_speed_label(effective_speed(s)), ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.CycleSpeed)
+            v.field("np_spd_f", "1.0", s.custom_speed_text, ui.FieldSpec { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 32.0 } }, { move tx => Msg.SetCustomSpeedText { text: move tx } })
+            ui.kit.button(mut v, "np_spd_ok", "Set Speed", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.ApplyCustomSpeed)
+        }
+        v.row("np_slp_row", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "np_slp_0", "Sleep Off", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.SetSleepMinutes { mins: 0 })
+            ui.kit.button(mut v, "np_slp_15", "15m", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.SetSleepMinutes { mins: 15 })
+            ui.kit.button(mut v, "np_slp_30", "30m", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.SetSleepMinutes { mins: 30 })
+            ui.kit.button(mut v, "np_slp_60", "60m", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.SetSleepMinutes { mins: 60 })
+            ui.kit.button(mut v, "np_slp_e", "End of Ep", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, t, Msg.SetSleepEndOfEp)
+        }
+        v.text("np_sum", ep.summary, meta_st)
+        draw_timestamp_chips(mut v, "np", ep.summary, mode)
+    }
+}
+
+priv fn draw_player_bar(mut v: ui.View<Msg>, s: AppState) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    let bar_st = v.style(ui.Style {
+        bg: .Some(c_sidebar(mode)),
+        border: .Some(c_border(mode)),
+        border_w: 1.0,
+        pad: insets_xy(14.0, 8.0),
+    })
+    let title_st = v.style(ui.Style { color: .Some(c_text(mode)), font: ui.Font { size_pt: 12.5, face: ui.FACE_BOLD, explicit_face: true } })
+    let sub_st = v.style(ui.Style { color: .Some(c_muted(mode)), font: ui.Font { size_pt: 10.5 } })
+    let st_line = v.style(ui.Style { color: .Some(c_dim(mode)), font: ui.Font { size_pt: 10.0 } })
+
+    let cur_ep: Option<Episode> = if s.current_id is .Some(cid) {
+        if find_episode_index(s, cid) is .Some(idx) {
+            .Some(s.episodes[idx].clone())
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+
+    v.row("player_bar", ui.Box { style: bar_st, w: .Fill, h: .Fixed(82.0), gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        if cur_ep is .Some(ep) {
+            let pod_name = podcast_title(s, ep.podcast_id)
+            let dur = if ep.duration_sec > 0 { ep.duration_sec } else { 1 }
+            let vol_pct = (effective_volume(s) * 100.0 + 0.5).to_u64()
+            v.row("pb_info", ui.Box { w: .Fixed(220.0), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.on_click(Msg.TogglePlayerScreen)
+                draw_artwork(mut v, "pb_art", pod_name, ep.podcast_id, 42.0, episode_image_id(s, ep))
+                v.col("pb_txt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("pb_t", ep.title, title_st)
+                    v.text("pb_p", "$pod_name", sub_st)
+                    v.text("pb_s", s.status_text, st_line)
+                }
+            }
+            v.col("pb_mid", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                v.row("pb_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    ui.kit.button(mut v, "pb_bk", "-${s.skip_back_sec}s", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.SkipBack)
+                    ui.kit.button(mut v, "pb_pl", if s.is_playing { "Pause" } else { "Play" }, ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, t, Msg.TogglePlay)
+                    ui.kit.button(mut v, "pb_fw", "+${s.skip_fwd_sec}s", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.SkipForward)
+                }
+                v.row("pb_sc", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("pb_pos", format_time(ep.position_sec), sub_st)
+                    ui.kit.slider(
+                        mut v,
+                        "pb_sl",
+                        "Seek",
+                        ep.position_sec.to_f32(),
+                        ui.kit.SliderSpec { min: 0.0, max: dur.to_f32(), step: 1.0, width: 210.0, disabled: ep.duration_sec == 0 },
+                        t,
+                        { val => Msg.SeekTo { sec: val.to_u64() } },
+                    )
+                    v.text("pb_dur", format_time(ep.duration_sec), sub_st)
+                }
+            }
+            v.row("pb_right", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                ui.kit.button(mut v, "pb_mute", if s.muted { "Mute" } else { "$vol_pct%" }, ui.kit.ButtonStyle { kind: if s.muted { .Danger } else { .Ghost }, size: .Sm }, t, Msg.ToggleMute)
+                ui.kit.slider(
+                    mut v,
+                    "pb_vol",
+                    "Vol",
+                    effective_volume(s),
+                    ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.05, width: 72.0, disabled: false },
+                    t,
+                    { vol => Msg.SetVolume { vol } },
+                )
+                ui.kit.button(mut v, "pb_ss", if s.skip_silence { "Sil:On" } else { "Sil" }, ui.kit.ButtonStyle { kind: if s.skip_silence { .Secondary } else { .Ghost }, size: .Sm }, t, Msg.ToggleSkipSilence)
+                ui.kit.button(mut v, "pb_spd", format_speed_label(effective_speed(s)), ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.CycleSpeed)
+                ui.kit.button(mut v, "pb_slp", sleep_button_label(s), ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.CycleSleep)
+                ui.kit.button(mut v, "pb_exp", "Open", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.TogglePlayerScreen)
+            }
+        } else {
+            v.text("pb_none", "Nothing playing", sub_st)
+        }
+    }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let mode = s.theme
+    let t = ui_theme(mode)
+    if s.show_player_screen {
+        if s.current_id is .Some(cid) {
+            if find_episode_index(s, cid) is .Some(idx) {
+                draw_now_playing(mut v, s, s.episodes[idx])
+                return
+            }
+        }
+    }
+    let root_st = v.style(ui.Style { bg: .Some(c_bg(mode)) })
+    let side_st = v.style(ui.Style {
+        bg: .Some(c_sidebar(mode)),
+        border: .Some(c_border(mode)),
+        border_w: 1.0,
+        pad: insets_all(12.0),
+    })
+    let brand_st = v.style(ui.Style { color: .Some(c_text(mode)), font: ui.Font { size_pt: 16.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let brand_sub = v.style(ui.Style { color: .Some(c_crimson_bright()), font: ui.Font { size_pt: 10.0, face: ui.FACE_BOLD, explicit_face: true } })
+
+    v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("sidebar", ui.Box { style: side_st, w: .Fixed(200.0), h: .Fill, gap: 5.0 }) { mut v =>
+                v.row("brand", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: insets_xy(4.0, 6.0) }) { mut v =>
+                    draw_artwork(mut v, "brand_ico", "BC", 0, 34.0, s.brand_image_id)
+                    v.col("brand_t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("brand_name", "BloodCast", brand_st)
+                        v.text("brand_tag", "BLOOD 0.0.28", brand_sub)
+                    }
+                }
+                draw_nav_item(mut v, "nav_in", "Inbox", inbox_count(s), s.nav == .Inbox, .Inbox, mode)
+                draw_nav_item(mut v, "nav_q", "Queue", s.queue.len(), s.nav == .Queue, .Queue, mode)
+                draw_nav_item(mut v, "nav_sub", "Subscriptions", s.podcasts.len(), s.nav == .Subscriptions, .Subscriptions, mode)
+                draw_nav_item(mut v, "nav_ep", "Episodes", s.episodes.len(), s.nav == .Episodes, .Episodes, mode)
+                draw_nav_item(mut v, "nav_dl", "Downloads", downloaded_count(s) + pending_downloads_count(s), s.nav == .Downloads, .Downloads, mode)
+                draw_nav_item(mut v, "nav_hi", "History", 0, s.nav == .History, .History, mode)
+                draw_nav_item(mut v, "nav_di", "Discover", 0, s.nav == .Discover, .Discover, mode)
+                draw_nav_item(mut v, "nav_st", "Settings", 0, s.nav == .Settings, .Settings, mode)
+                ui.kit.button(mut v, "side_theme", "Theme: ${theme_label(mode)}", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, t, Msg.CycleTheme)
+            }
+            draw_main_content(mut v, s)
+            if s.inspected_id is .Some(iid) {
+                if find_episode_index(s, iid) is .Some(idx) {
+                    draw_inspector(mut v, s, s.episodes[idx])
+                }
+            }
+        }
+        draw_player_bar(mut v, s)
+    }
+}
